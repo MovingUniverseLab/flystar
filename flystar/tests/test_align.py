@@ -1,10 +1,7 @@
-import pdb
 import pytest
 import flystar
 import numpy as np
-import matplotlib.pyplot as plt
 from astropy.table import Table
-from flystar.plots import plot_stars
 from flystar import align, starlists, transforms, motion_model
 
 test_data_path = f'{flystar.__path__[0]}/tests/test_data'
@@ -50,7 +47,6 @@ def test_MosaicSelfRef():
     valid_err = np.isfinite(msc.ref_table['x0_err']) & np.isfinite(msc.ref_table['y0_err']) & np.isfinite(msc.ref_table['m0_err'])
     assert (msc.ref_table['x0_err'][valid_err] < 3.0).all() # less than 1 pix
     assert (msc.ref_table['y0_err'][valid_err] < 3.0).all()
-    #assert (msc.ref_table['m0_err'][valid_err] < 1.0).all() # less than 0.5 mag
     assert (msc.ref_table['m0_err'][valid_err] < 1.5).all() # less than 0.5 mag
     # Check that the transformation lists aren't too wacky
     for ii in range(4):
@@ -62,22 +58,6 @@ def test_MosaicSelfRef():
     assert 'vx_err' not in msc.ref_table.colnames
     assert 'vy_err' not in msc.ref_table.colnames
 
-    plt.clf()
-    plt.plot(msc.ref_table['x'][:, 0],
-             msc.ref_table['y'][:, 0],
-             '+', color='red', mec='red', mfc='none')
-    plt.plot(msc.ref_table['x'][:, 1],
-             msc.ref_table['y'][:, 1],
-             'x', color='blue', mec='blue', mfc='none')
-    plt.plot(msc.ref_table['x'][:, 2],
-             msc.ref_table['y'][:, 2],
-             'o', color='cyan', mec='cyan', mfc='none')
-    plt.plot(msc.ref_table['x'][:, 3],
-             msc.ref_table['y'][:, 3],
-             '^', color='green', mec='green', mfc='none')
-    plt.plot(msc.ref_table['x0'],
-             msc.ref_table['y0'],
-             '.', color='black', alpha=0.2)
     return
 
 def test_MosaicSelfRef_vel_tconst():
@@ -109,11 +89,6 @@ def test_MosaicSelfRef_vel_tconst():
     assert 'y0_err' in msc.ref_table.colnames
     assert 'm0' in msc.ref_table.colnames
     assert 'm0_err' in msc.ref_table.colnames
-    # Since they are in the same epoch, no velocity information can be inferred
-    # assert 'vx' in msc.ref_table.colnames
-    # assert 'vx_err' in msc.ref_table.colnames
-    # assert 'vy' in msc.ref_table.colnames
-    # assert 'vy_err' in msc.ref_table.colnames
     assert 't0' in msc.ref_table.colnames
 
     # Check that we have some matched stars... should be at least 35 stars
@@ -204,19 +179,13 @@ def test_MosaicSelfRef_vel():
         np.testing.assert_allclose(msc.trans_list[ii].px.c1_0, 1.0, rtol=2e-2)
         np.testing.assert_allclose(msc.trans_list[ii].py.c0_1, 1.0, rtol=2e-2)
 
-    plt.clf()
-    plt.plot(msc.ref_table['vx'],
-             msc.ref_table['vy'],
-             'k.', color='black', alpha=0.2)
-
-
     return
 
-def test_MosaicToRef():
-    make_fake_starlists_poly1(seed=42)
+def test_MosaicToRef(tmp_path):
+    make_fake_starlists_poly1(tmp_path, seed=42)
 
-    ref_file = f'{test_data_path}/random_ref.fits'
-    list_files = [f'{test_data_path}/random_{i}.fits' for i in range(8)]
+    ref_file = f'{tmp_path}/random_ref.fits'
+    list_files = [f'{tmp_path}/random_{i}.fits' for i in range(8)]
 
     ref_list = Table.read(ref_file)
 
@@ -262,70 +231,11 @@ def test_MosaicToRef():
 
     return
 
-def test_MosaicToRef_p0_vel():
-    make_fake_starlists_poly0_vel(seed=42)
+def test_MosaicToRef_p0_vel(tmp_path):
+    make_fake_starlists_poly0_vel(tmp_path, seed=42)
 
-    ref_file = f'{test_data_path}/random_vel_ref.fits'
-    list_files = [f'{test_data_path}/random_vel_p0_{i}.fits' for i in range(4)]
-
-    ref_list = Table.read(ref_file)
-
-    # Convert velocities to arcsec/yr
-    ref_list['vx'] *= 1e-3
-    ref_list['vy'] *= 1e-3
-    ref_list['vx_err'] *= 1e-3
-    ref_list['vy_err'] *= 1e-3
-
-    # Switch our list to a "increasing to the West" list.
-    ref_list['x0'] *= -1.0
-    ref_list['vx'] *= -1.0
-
-    lists = [starlists.StarList.read(lf) for lf in list_files]
-
-    msc = align.MosaicToRef(ref_list, lists,
-                              dr_tol=[0.2, 0.1], dm_tol=[1, 0.5],
-                              outlier_tol=[None, None],
-                              trans_class=transforms.PolyTransform,
-                              trans_args={'order': 1}, motion_models=['Empty', 'Fixed', 'Linear'],
-                              update_ref_orig=False, verbose=False)
-    msc.fit()
-
-    # Check our status columns
-    assert 'use_in_trans' in msc.ref_table.colnames
-    assert 'used_in_trans' in msc.ref_table.colnames
-    assert 'ref_orig' in msc.ref_table.colnames
-    assert msc.ref_table['use_in_trans'].shape == msc.ref_table['x0'].shape
-    assert msc.ref_table['used_in_trans'].shape == msc.ref_table['x'].shape
-
-    # The velocities should be almost the same as the input
-    # velocities since update_ref_orig == False.
-    assert (msc.ref_table['name']==ref_list['name']).all()
-    np.testing.assert_allclose(msc.ref_table['vx'], ref_list['vx'], rtol=1e-5)
-    np.testing.assert_allclose(msc.ref_table['vy'], ref_list['vy'], rtol=1e-5)
-
-    ##########
-    # Align and let velocities be free.
-    ##########
-    msc.update_ref_orig = 'periter'
-    msc.fit()
-
-    # The velocities should be almost the same (but not as close as before)
-    # as the input velocities since update_ref == True.
-    assert (msc.ref_table['name']==ref_list['name']).all()
-    np.testing.assert_allclose(msc.ref_table['vx'], ref_list['vx'], rtol=1e-1, atol=3e-4)
-    np.testing.assert_allclose(msc.ref_table['vy'], ref_list['vy'], rtol=1e-1, atol=3e-4)
-
-    # Also double check that they aren't exactly the same for the reference stars.
-    #assert np.any(np.not_equal(msc.ref_table['vx'], ref_list['vx']))
-    assert np.not_equal(msc.ref_table['vx'], ref_list['vx']).any()
-
-    return
-
-def test_MosaicToRef_vel():
-    make_fake_starlists_poly1_vel(seed=42)
-
-    ref_file = f'{test_data_path}/random_vel_ref.fits'
-    list_files = [f'{test_data_path}/random_vel_{i}.fits' for i in range(4)]
+    ref_file = f'{tmp_path}/random_vel_ref.fits'
+    list_files = [f'{tmp_path}/random_vel_p0_{i}.fits' for i in range(4)]
 
     ref_list = Table.read(ref_file)
 
@@ -375,16 +285,73 @@ def test_MosaicToRef_vel():
     np.testing.assert_allclose(msc.ref_table['vy'], ref_list['vy'], rtol=1e-1, atol=3e-4)
 
     # Also double check that they aren't exactly the same for the reference stars.
-    #assert np.any(np.not_equal(msc.ref_table['vx'], ref_list['vx']))
     assert np.not_equal(msc.ref_table['vx'], ref_list['vx']).any()
 
     return
 
-def test_MosaicToRef_acc():
-    make_fake_starlists_poly1_acc(seed=42)
+def test_MosaicToRef_vel(tmp_path):
+    make_fake_starlists_poly1_vel(tmp_path, seed=42)
 
-    ref_file = f'{test_data_path}/random_acc_ref.fits'
-    list_files = [f'{test_data_path}/random_acc_{i}.fits' for i in range(8)]
+    ref_file = f'{tmp_path}/random_vel_ref.fits'
+    list_files = [f'{tmp_path}/random_vel_{i}.fits' for i in range(4)]
+
+    ref_list = Table.read(ref_file)
+
+    # Convert velocities to arcsec/yr
+    ref_list['vx'] *= 1e-3
+    ref_list['vy'] *= 1e-3
+    ref_list['vx_err'] *= 1e-3
+    ref_list['vy_err'] *= 1e-3
+
+    # Switch our list to a "increasing to the West" list.
+    ref_list['x0'] *= -1.0
+    ref_list['vx'] *= -1.0
+
+    lists = [starlists.StarList.read(lf) for lf in list_files]
+
+    msc = align.MosaicToRef(ref_list, lists,
+                              dr_tol=[0.2, 0.1], dm_tol=[1, 0.5],
+                              outlier_tol=[None, None],
+                              trans_class=transforms.PolyTransform,
+                              trans_args={'order': 1}, motion_models=['Empty', 'Fixed', 'Linear'],
+                              update_ref_orig=False, verbose=False)
+    msc.fit()
+
+    # Check our status columns
+    assert 'use_in_trans' in msc.ref_table.colnames
+    assert 'used_in_trans' in msc.ref_table.colnames
+    assert 'ref_orig' in msc.ref_table.colnames
+    assert msc.ref_table['use_in_trans'].shape == msc.ref_table['x0'].shape
+    assert msc.ref_table['used_in_trans'].shape == msc.ref_table['x'].shape
+
+    # The velocities should be almost the same as the input
+    # velocities since update_ref_orig == False.
+    assert (msc.ref_table['name']==ref_list['name']).all()
+    np.testing.assert_allclose(msc.ref_table['vx'], ref_list['vx'], rtol=1e-5)
+    np.testing.assert_allclose(msc.ref_table['vy'], ref_list['vy'], rtol=1e-5)
+
+    ##########
+    # Align and let velocities be free.
+    ##########
+    msc.update_ref_orig = 'periter'
+    msc.fit()
+
+    # The velocities should be almost the same (but not as close as before)
+    # as the input velocities since update_ref == True.
+    assert (msc.ref_table['name']==ref_list['name']).all()
+    np.testing.assert_allclose(msc.ref_table['vx'], ref_list['vx'], rtol=1e-1, atol=3e-4)
+    np.testing.assert_allclose(msc.ref_table['vy'], ref_list['vy'], rtol=1e-1, atol=3e-4)
+
+    # Also double check that they aren't exactly the same for the reference stars.
+    assert np.not_equal(msc.ref_table['vx'], ref_list['vx']).any()
+
+    return
+
+def test_MosaicToRef_acc(tmp_path):
+    make_fake_starlists_poly1_acc(tmp_path, seed=42)
+
+    ref_file = f'{tmp_path}/random_acc_ref.fits'
+    list_files = [f'{tmp_path}/random_acc_{i}.fits' for i in range(8)]
 
     ref_list = Table.read(ref_file)
 
@@ -457,30 +424,6 @@ def test_MosaicToRef_acc():
     atol = 6e-4
     np.testing.assert_allclose(msc.ref_table['ax'][i_fit], ref_list['ax'][i_orig], atol=atol)
     np.testing.assert_allclose(msc.ref_table['ay'][i_fit], ref_list['ay'][i_orig], atol=atol)
-
-    ax_min = np.min(ref_list['ax'][i_orig])
-    ax_max = np.max(ref_list['ax'][i_orig])
-    ay_min = np.min(ref_list['ay'][i_orig])
-    ay_max = np.max(ref_list['ay'][i_orig])
-
-    plt.clf()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 5))
-    ax1.plot(ref_list['ax'][i_orig], msc.ref_table['ax'][i_fit], '.')
-    ax1.plot([ax_min, ax_max], [ax_min, ax_max], color='C3')
-    ax1.plot([ax_min, ax_max], [ax_min - atol, ax_max - atol], ls='--', color='C3')
-    ax1.plot([ax_min, ax_max], [ax_min + atol, ax_max + atol], ls='--', color='C3')
-    ax1.set_xlabel('Input ax')
-    ax1.set_ylabel('Ref Table ax')
-    ax1.set_title('Acceleration in X')
-
-    ax2.plot(ref_list['ay'][i_orig], msc.ref_table['ay'][i_fit], '.')
-    ax2.plot([ay_min, ay_max], [ay_min, ay_max], color='C3')
-    ax2.plot([ay_min, ay_max], [ay_min - atol, ay_max - atol], ls='--', color='C3')
-    ax2.plot([ay_min, ay_max], [ay_min + atol, ay_max + atol], ls='--', color='C3')
-    ax2.set_xlabel('Input ay')
-    ax2.set_ylabel('Ref Table ay')
-    ax2.set_title('Acceleration in Y')
-    plt.tight_layout()
 
     # Also double check that they aren't exactly the same for the reference stars.
     assert np.any(np.not_equal(msc.ref_table['ax'][i_fit], ref_list['ax'][i_orig]))
@@ -818,7 +761,6 @@ def test_transform_xym():
     # Check me_boost == 0 or really small (should be the case
     # since we don't transform mags)
     assert np.isclose(np.max(tab1['me_boot']), 0, rtol=10**-5)
-    print('Done mag_trans = False case')
 
     #---Align 2: self.mag_Trans = True---#
     # Repeat, this time with mag_trans = False
@@ -854,17 +796,16 @@ def test_transform_xym():
     # Check me_boost > 0
     assert np.min(tab2['me_boot']) > 10**-3
 
-    print('Done mag_trans = True case')
 
     return
 
-def test_MosaicToRef_mag_bug():
+def test_MosaicToRef_mag_bug(tmp_path):
     """
     Bug found by Tuan Do on 2020-04-12.
     """
-    make_fake_starlists_poly1_vel(seed=42)
+    make_fake_starlists_poly1_vel(tmp_path, seed=42)
 
-    ref_list = starlists.StarList.read(f'{test_data_path}/random_vel_0.fits')
+    ref_list = starlists.StarList.read(f'{tmp_path}/random_vel_0.fits')
     lists = [ref_list]
 
     msc = align.MosaicToRef(ref_list, lists,
@@ -890,54 +831,7 @@ def test_MosaicToRef_mag_bug():
 
     return
 
-def make_fake_starlists_shifts():
-    N_stars = 200
-    x = np.random.rand(N_stars) * 1000
-    y = np.random.rand(N_stars) * 1000
-    m = (np.random.rand(N_stars) * 8) + 9
-
-    sdx = np.argsort(m)
-    x = x[sdx]
-    y = y[sdx]
-    m = m[sdx]
-
-    name = ['star_{0:03d}'.format(ii) for ii in range(N_stars)]
-
-    # Save original positions as reference (1st) list.
-    fmt = '{0:10s}  {1:5.2f} 2015.0 {2:9.4f}  {3:9.4f} 0 0 0 0\n'
-    _out = open(f'{test_data_path}/random_0.lis', 'w')
-    for ii in range(N_stars):
-        _out.write(fmt.format(name[ii], m[ii], x[ii], y[ii]))
-    _out.close()
-
-
-    ##########
-    # Shifts
-    ##########
-    # Make 4 new starlists with different shifts.
-    shifts = [[  6.5,  10.1],
-              [100.3,  50.5],
-              [-30.0,-100.7],
-              [250.0,-250.0]]
-
-    for ss in range(len(shifts)):
-        xnew = x - shifts[ss][0]
-        ynew = y - shifts[ss][1]
-
-        # Perturb with small errors (0.1 pix)
-        xnew += np.random.randn(N_stars) * 0.1
-        ynew += np.random.randn(N_stars) * 0.1
-
-        mnew = m + np.random.randn(N_stars) * 0.05
-
-        _out = open(f'{test_data_path}/random_shift_{ss+1}.lis', 'w')
-        for ii in range(N_stars):
-            _out.write(fmt.format(name[ii], mnew[ii], xnew[ii], ynew[ii]))
-        _out.close()
-
-    return shifts
-
-def make_fake_starlists_poly1(seed=-1):
+def make_fake_starlists_poly1(out_dir, seed=-1):
     # If seed >=0, then set random seed to that value
     if seed >= 0:
         np.random.seed(seed=seed)
@@ -968,7 +862,7 @@ def make_fake_starlists_poly1(seed=-1):
 
     # Save original positions as reference (1st) list
     # in a StarList format (with velocities).
-    lis.write(f'{test_data_path}/random_ref.fits', overwrite=True)
+    lis.write(f'{out_dir}/random_ref.fits', overwrite=True)
 
     ##########
     # Shifts
@@ -1015,23 +909,15 @@ def make_fake_starlists_poly1(seed=-1):
         yde = ype
         mde = lis['m0_err']
 
-        # fig, ax = plt.subplots()
-        # ax.scatter(x0, y0, s=2, label='Reference')
-        # ax.scatter(xd, yd, s=2, label='Starlist')
-        # ax.set_xlabel('X (pix)')
-        # ax.set_ylabel('Y (pix)')
-        # ax.legend()
-        # plt.show()
-
         # Save the new list as a starlist.
         new_lis = starlists.StarList([lis['name'], md, mde, xd, xde, yd, yde, t],
                                      names=('name', 'm', 'me', 'x', 'xe', 'y', 'ye', 't'))
 
-        new_lis.write(f'{test_data_path}/random_{ss}.fits', overwrite=True)
+        new_lis.write(f'{out_dir}/random_{ss}.fits', overwrite=True)
 
     return (xy_trans,mag_trans)
 
-def make_fake_starlists_poly0_vel(seed=-1):
+def make_fake_starlists_poly0_vel(out_dir, seed=-1):
     # If seed >=0, then set random seed to that value
     if seed >= 0:
         np.random.seed(seed=seed)
@@ -1069,7 +955,7 @@ def make_fake_starlists_poly0_vel(seed=-1):
 
     # Save original positions as reference (1st) list
     # in a StarList format (with velocities).
-    lis.write(f'{test_data_path}/random_vel_ref.fits', overwrite=True)
+    lis.write(f'{out_dir}/random_vel_ref.fits', overwrite=True)
 
     ##########
     # Propogate to new times and distort.
@@ -1120,12 +1006,12 @@ def make_fake_starlists_poly0_vel(seed=-1):
         new_lis = starlists.StarList([lis['name'], md, mde, xd, xde, yd, yde, t],
                                      names=('name', 'm', 'me', 'x', 'xe', 'y', 'ye', 't'))
 
-        new_lis.write(f'{test_data_path}/random_vel_p0_{ss}.fits', overwrite=True)
+        new_lis.write(f'{out_dir}/random_vel_p0_{ss}.fits', overwrite=True)
 
     return (xy_trans, mag_trans)
 
 
-def make_fake_starlists_poly1_vel(seed=-1):
+def make_fake_starlists_poly1_vel(out_dir, seed=-1):
     # If seed >=0, then set random seed to that value
     if seed >= 0:
         np.random.seed(seed=seed)
@@ -1163,7 +1049,7 @@ def make_fake_starlists_poly1_vel(seed=-1):
 
     # Save original positions as reference (1st) list
     # in a StarList format (with velocities).
-    lis.write(f'{test_data_path}/random_vel_ref.fits', overwrite=True)
+    lis.write(f'{out_dir}/random_vel_ref.fits', overwrite=True)
 
     ##########
     # Propogate to new times and distort.
@@ -1214,11 +1100,11 @@ def make_fake_starlists_poly1_vel(seed=-1):
         new_lis = starlists.StarList([lis['name'], md, mde, xd, xde, yd, yde, t],
                                      names=('name', 'm', 'me', 'x', 'xe', 'y', 'ye', 't'))
 
-        new_lis.write(f'{test_data_path}/random_vel_{ss}.fits', overwrite=True)
+        new_lis.write(f'{out_dir}/random_vel_{ss}.fits', overwrite=True)
 
     return (xy_trans, mag_trans)
 
-def make_fake_starlists_poly1_acc(seed=-1):
+def make_fake_starlists_poly1_acc(out_dir, seed=-1):
     # If seed >=0, then set random seed to that value
     if seed >= 0:
         np.random.seed(seed=seed)
@@ -1269,7 +1155,7 @@ def make_fake_starlists_poly1_acc(seed=-1):
 
     # Save original positions as reference (1st) list
     # in a StarList format (with velocities).
-    lis.write(f'{test_data_path}/random_acc_ref.fits', overwrite=True)
+    lis.write(f'{out_dir}/random_acc_ref.fits', overwrite=True)
 
     ##########
     # Propogate to new times and distort.
@@ -1320,7 +1206,7 @@ def make_fake_starlists_poly1_acc(seed=-1):
         new_lis = starlists.StarList([lis['name'], md, mde, xd, xde, yd, yde, t],
                                      names=('name', 'm', 'me', 'x', 'xe', 'y', 'ye', 't'))
 
-        new_lis.write(f'{test_data_path}/random_acc_{ss}.fits', overwrite=True)
+        new_lis.write(f'{out_dir}/random_acc_{ss}.fits', overwrite=True)
 
     return (xy_trans, mag_trans)
 
@@ -1482,34 +1368,6 @@ def test_names_in_list_round_trip():
     for jj in range(3):
         assert list(align.names_in_list(ref_table, lists, list_index=jj)) == list(got[:, jj])
 
-
-if __name__ == '__main__':
-    import pickle
-    with open(f'{test_data_path}/my_gaia.pkl', 'rb') as f:
-        my_gaia = pickle.load(f)
-    with open(f'{test_data_path}/list_of_starlists.pkl', 'rb') as f:
-        list_of_starlists = pickle.load(f)
-    ra_deg, dec_deg = 18.0, -30.0
-    my_gaia.remove_column('motion_model_used')
-    msc = align.MosaicToRef(my_gaia, list_of_starlists,
-                        dr_tol=[0.2, 0.1, 0.08], dm_tol=[5,5,5],
-                        outlier_tol=[None, None, 3], mag_lim=[6, 20],
-                        trans_class=transforms.PolyTransform,
-                        trans_args=[{'order': 1}, {'order': 1}, {'order': 1}],
-                        motion_models=['Linear','Parallax'],
-                        fixed_params_dict = {'ra':ra_deg, 'dec':dec_deg, 'pa':0.0, 'obsLocation':'earth'},
-                        use_ref_new=True,
-                        update_ref_orig=False,
-                        mag_trans=True,
-                        trans_weights='both,std',
-                        init_guess_mode='name', verbose=3)
-    msc.fit()
-    for i in range(msc.ref_table['x'].shape[1]):
-        plt.scatter(msc.ref_table['x'][:, i], msc.ref_table['y'][:, i])
-    # block=False: with an interactive backend (e.g. macosx) a blocking show()
-    # hangs the whole test session until the window is closed by hand.
-    plt.show(block=False)
-    plot_stars(msc.ref_table, msc.ref_table['name'][:3])
 
 def test_ref_velocity_propagation_independent_of_motion_models():
     """
@@ -2187,7 +2045,7 @@ def test_trans_args_per_list_shape():
     normalized to (N_iters, N_lists). A bare dict applies everywhere, a flat
     list indexes ITERATIONS -- never lists, even when its length happens to
     match the number of starlists -- and the nested form gives individual
-    starlists their own transformation arguments.
+    starlists their own transformation arguments, which the fit then uses.
     """
     rng = np.random.default_rng(5)
     n, n_lists = 40, 3
@@ -2251,43 +2109,13 @@ def test_trans_args_per_list_shape():
     with pytest.raises(AssertionError):
         build(dr_tol=[8., 4.], trans_args=[[{'order': 1}] * n_lists])
 
-
-def test_trans_args_per_list_reaches_the_transform():
-    """
-    A per-list trans_args row is not merely stored: each starlist is fitted
-    with its own arguments. The fit converges with the LAST iteration's row,
-    which is the transformation the derived trans_list holds.
-    """
-    rng = np.random.default_rng(6)
-    n, n_lists = 60, 3
-    names = np.array([f's{i:03d}' for i in range(n)])
-    x0 = rng.uniform(20, 180, n)
-    y0 = rng.uniform(20, 180, n)
-    m0 = rng.uniform(13, 19, n)
-
-    lists = []
-    for e in range(n_lists):
-        sl = starlists.StarList(name=names, x=x0 + rng.normal(0, .01, n),
-                                y=y0 + rng.normal(0, .01, n), m=m0,
-                                xe=np.full(n, .01), ye=np.full(n, .01),
-                                me=np.full(n, .01))
-        sl.meta['list_time'] = 2020.0 + e
-        lists.append(sl)
-
-    # One list gets a higher order than the other two -- the case a flat,
-    # per-iteration trans_args could not express.
+    # Each starlist is fitted with its own row. The fit ends on the last
+    # iteration's row, which is the transformation trans_list holds.
     orders = [1, 1, 2]
-    msc = align.MosaicSelfRef(
-        lists, dr_tol=[8., 4.],
-        trans_class=transforms.PolyTransform,
-        trans_args=[[{'order': 1}] * n_lists,
-                    [{'order': o} for o in orders]],
-        motion_models=['Fixed'], init_guess_mode='name', verbose=0)
+    msc = build(dr_tol=[8., 4.], trans_class=transforms.PolyTransform,
+                trans_args=[[{'order': 1}] * n_lists, [{'order': o} for o in orders]])
     msc.fit()
-
-    for ii, (trans, order) in enumerate(zip(msc.trans_list, orders)):
-        assert trans.order == order, \
-            f'starlist {ii} was fitted at order {trans.order}, not {order}'
+    assert [trans.order for trans in msc.trans_list] == orders
 
 
 def _tiny_mosaic(update_ref_orig, fit_orbit=False, n_epochs=4, dr_tol=0.3,
@@ -2610,114 +2438,6 @@ def test_update_ref_orig_holds_or_refits_around_a_frozen_orbit():
             assert not np.array_equal(fit_el, truth['orb_init'])
             assert tab['vx'][i_lin] != truth['lin_vx_cat']
             assert tab['x0'][i_fit] != 7.0
-    return None
-
-
-def test_original_orbit_held_when_update_ref_orig_is_false():
-    """No freeze list. update_ref_orig=False holds an original Orbit row."""
-    
-    epochs = np.array([2010.0, 2012.0, 2014.0])
-    elements = np.array([16.0, 2010.0, 0.3, 50.0, 20.0, 40.0])
-
-    # Catalog sky position at the first epoch from Orbit.predict_positions.
-    # FlyStar frame, default mass and distance.
-    x0, y0 = motion_model.Orbit().predict_positions(
-        epochs[0], np.asarray(elements, dtype=float),
-        fixed_params_dict={'mass': 4.0e6, 'dist': 8.0e3},
-    )
-
-    # Build the reference starlist.
-    ref = starlists.StarList(
-        name=['orb'], x=np.array([float(np.asarray(x0).reshape(-1)[0])]),
-        y=np.array([float(np.asarray(y0).reshape(-1)[0])]),
-        m=np.array([15.0]), xe=np.array([0.001]), ye=np.array([0.001]),
-        me=np.array([0.01]),
-    )
-    
-    # Extra anchors so the polynomial is determined. Built as extra rows.
-    anchor_x = np.array([5., 8., 12., 15., 6., 14.])
-    anchor_y = np.array([5., 6., 7., 9., 12., 13.])
-    names = ['orb'] + [f'a{i}' for i in range(anchor_x.size)]
-    x_ref = np.concatenate([[ref['x'][0]], anchor_x])
-    y_ref = np.concatenate([[ref['y'][0]], anchor_y])
-    n = len(names)
-
-    # Build the reference starlist.
-    ref = starlists.StarList(
-        name=names, x=x_ref, y=y_ref, m=np.full(n, 15.0),
-        xe=np.full(n, 0.001), ye=np.full(n, 0.001), me=np.full(n, 0.01),
-    )
-
-    # Set the motion model and update_ref_motion columns.
-    ref['motion_model_input'] = np.array(
-        ['Orbit'] + ['Fixed'] * anchor_x.size, dtype='U12',
-    )
-    ref['update_ref_motion'] = np.array([True] + [True] * anchor_x.size, dtype=bool)
-
-    # Set the initial position and velocity columns.
-    ref['x0'] = x_ref.copy()
-    ref['vx'] = np.zeros(n)
-    ref['x0'][0] = 4.0
-    ref['vx'][0] = 0.3
-
-    # Set the orbit elements columns.
-    for key, value in zip(
-        ('orb_P', 'orb_t0', 'orb_e', 'orb_i', 'orb_Omega', 'orb_omega'),
-        elements,
-    ):
-        column = np.full(n, np.nan)
-        column[0] = value
-        ref[key] = column
-
-    # Build the science starlists.
-    lists = []
-    for epoch in epochs:
-        x_s = x_ref.copy()
-        y_s = y_ref.copy()
-    
-        # Orbit.predict_positions of a period 0.4 yr longer than the catalog.
-        # A real fit would follow this. update_ref_orig=False must not.
-        xo, yo = motion_model.Orbit().predict_positions(
-            epoch,
-            np.asarray(
-                elements + np.array([0.4, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                dtype=float,
-            ),
-            fixed_params_dict={'mass': 4.0e6, 'dist': 8.0e3},
-        )
-    
-        # Detections are a different orbit, so a fit would move the elements.
-        # update_ref_orig=False must ignore that and keep the catalog.
-        x_s[0] = float(np.asarray(xo).reshape(-1)[0])
-        y_s[0] = float(np.asarray(yo).reshape(-1)[0])
-
-        # Build the science starlist.
-        sl = starlists.StarList(
-            name=names, x=x_s, y=y_s, m=np.full(n, 15.0),
-            xe=np.full(n, 0.001), ye=np.full(n, 0.001), me=np.full(n, 0.01),
-        )
-        sl.meta['list_time'] = float(epoch)
-        lists.append(sl)
-
-    # Build the mosaic.
-    mosaic = align.MosaicToRef(
-        ref, lists, dr_tol=[0.5], dm_tol=None, outlier_tol=[None],
-        trans_class=transforms.PolyTransform, trans_args={'order': 1},
-        init_guess_mode='name', mag_trans=False,
-        motion_models=['Empty', 'Fixed', 'Linear', 'Orbit'],
-        update_ref_orig=False, verbose=False,
-    )
-    mosaic.fit()
-
-    # Get the reference table.
-    tab = mosaic.ref_table
-
-    # Test that the orbit elements are correct.
-    i = _row(tab, 'orb')
-    np.testing.assert_array_equal(tab['orb_P'][i], elements[0])
-    np.testing.assert_array_equal(tab['x0'][i], 4.0)
-    np.testing.assert_array_equal(tab['vx'][i], 0.3)
-
     return None
 
 

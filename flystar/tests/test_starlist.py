@@ -1,6 +1,6 @@
 from astropy.table import Table
 from flystar.starlists import StarList
-import os,  pdb
+import os
 import flystar
 
 test_data_path = f'{flystar.__path__[0]}/tests/test_data'

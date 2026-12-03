@@ -1,5 +1,4 @@
 import os
-import pdb
 import pytest
 import flystar
 import numpy as np
@@ -23,8 +22,6 @@ def test_StarTable_init1():
 
     N_stars = len(cat_tab)
     N_lists = cat_tab['x'].shape[1]
-    print(N_stars, N_lists)
-    print(cat_tab['x'].shape)
 
     # Make a fake 2D array of names per epoch. We will call them "id".
     # Note that all of these inputs will be numpy arrays.
@@ -563,7 +560,7 @@ def test_combine_lists_weight_fallback():
 
 def test_add_starlist():
     """
-    Test the startables.combine_lists() functionality.
+    Test StarTable.add_starlist().
     """
     t = make_star_table()
     t_orig = Table(t)
@@ -794,7 +791,6 @@ def test_fit_motion_models():
     # Test mask_list
     #########
     # Test 5a: Masked
-    print("Testing Masked List")
     tt.fit_motion_models(verbose=False, mask_lists=[1])
     np.testing.assert_allclose(np.arange(2.25, 48, 5), tt['x0'].data)
     np.testing.assert_allclose(np.arange(2.25, 48, 5), tt['y0'].data)
@@ -828,7 +824,6 @@ def test_fit_motion_model_2epoch():
     assert all([_ in tab_2.colnames for _ in ['n_fit', 't0', 'x0', 'y0', 'vx', 'vy', 'x0_err', 'y0_err', 'vx_err', 'vy_err']])
 
     # 2 detections
-    print(tab1.meta)
     np.testing.assert_almost_equal(tab_2['x0'][0], tab_2['x'][0,0], 1)
     np.testing.assert_equal(tab_2['n_fit'][0], 2)
 
