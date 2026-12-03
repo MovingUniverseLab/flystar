@@ -374,12 +374,6 @@ These are handed straight to
      - ``None``
      - Fixed model parameters, e.g. ``{'ra': ..., 'dec': ...}`` for
        ``Parallax``. ``t0`` is computed per star if omitted.
-   * - ``min_epochs``
-     - ``None``
-     - Fewest epochs before a model is chosen for a star, for this run, e.g.
-       ``{'Parallax': 4}``. A value of ``None`` means the model's
-       ``n_params``. Models not listed keep their default: 4 for
-       ``Parallax``, ``n_params`` for the others.
    * - ``vel_weights``
      - ``'var'``
      - Weighting scheme for the motion fit: ``'var'`` for

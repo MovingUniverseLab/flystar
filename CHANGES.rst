@@ -66,15 +66,20 @@ Bug fixes
 - ``Parallax`` is again chosen only for stars with at least 4 epochs, as in
   ``mm_rework``. Three epochs determine its five parameters, but three epochs
   in one season cannot separate the parallax from the proper motion, and the
-  poor fit then broke the matching at other epochs. The new ``min_epochs``
-  argument of ``MosaicSelfRef``, ``MosaicToRef`` and
-  ``StarTable.fit_motion_models`` sets, for that run, the fewest epochs
-  before a model is chosen, keyed by model name: ``min_epochs={'Parallax':
-  3}`` allows 3 epochs again, and ``None`` as a value means ``n_params``.
-  Models not listed keep their default, the ``min_epochs`` class attribute
-  (4 for ``Parallax``, ``n_params`` for the others). A value below
-  ``n_params`` or an unknown model name is an error. Only model selection
-  uses it.
+  poor fit then broke the matching at other epochs. The threshold is the new
+  class attribute ``min_epochs``: 4 for ``Parallax``, and ``None`` (meaning
+  ``n_params``) for the other models. To change it, set the attribute before
+  fitting::
+
+      from flystar import motion_model
+      motion_model.Parallax.min_epochs = 3     # allow 3 epochs again
+      motion_model.Parallax.min_epochs = None  # same: None means n_params (3)
+
+  Like ``demote``, the setting applies to every later fit in the session, in
+  ``StarTable.fit_motion_models`` and in the aligners. A value below
+  ``n_params`` counts as ``n_params``. Only model selection uses it: a star
+  that requests ``Parallax`` in ``motion_model_input`` with fewer epochs falls
+  back to ``Linear``.
 
 0.1.0 (2026-08-26)
 ==================

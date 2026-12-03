@@ -1787,66 +1787,37 @@ def test_orbit_with_initial_elements_is_not_demoted():
     return None
 
 
-def test_parallax_min_epochs():
+def test_parallax_min_epochs(monkeypatch):
     """
     Parallax needs 4 epochs by default: three in one season cannot separate
     the parallax from the proper motion, so such a star falls back to Linear.
-    min_epochs moves the threshold for one fit_motion_models call or for every
-    fit of an aligner run, never the class default, and bad values are rejected.
+    Setting the class attribute Parallax.min_epochs moves the threshold.
     """
-    from flystar import align, starlists, transforms
     fixed = {'ra': 17.76, 'dec': -28.933, 'pa': 0.0, 'obsLocation': 'earth'}
     three = [2015.43, 2015.49, 2015.56]
     four = three + [2016.33]
 
-    def fit(epochs, **kw):
+    def fit(epochs):
         epochs = np.asarray(epochs, dtype=float)
         x = np.vstack([0.003 * (epochs - 2015.5)] * 2)
         y = np.vstack([-0.002 * (epochs - 2015.5)] * 2)
         tab = _two_star_table(x, y, epochs)
         tab['motion_model_input'] = np.array(['Parallax', 'Parallax'], dtype='U12')
         tab.fit_motion_models(motion_models=['Linear', 'Parallax'],
-                              fixed_params_dict=dict(fixed), verbose=False, **kw)
+                              fixed_params_dict=dict(fixed), verbose=False)
         return set(np.asarray(tab['motion_model_used']).astype(str))
 
+    assert motion_model.Parallax.required_epochs() == 4
+    assert motion_model.Linear.required_epochs() == motion_model.Linear.n_params
     assert fit(three) == {'Linear'}
     assert fit(four) == {'Parallax'}
-    assert fit(three, min_epochs={'parallax': 3}) == {'Parallax'}
-    assert fit(four, min_epochs={motion_model.Parallax: 5}) == {'Linear'}
-    assert motion_model.Parallax.min_epochs == 4  # the override does not leak
 
-    # An aligner passes min_epochs to every motion fit of the run.
-    rng = np.random.default_rng(5)
-    n = 40
-    names = np.array([f's{i:03d}' for i in range(n)])
-    x0, y0, m0 = rng.uniform(-5, 5, n), rng.uniform(-5, 5, n), rng.uniform(12, 18, n)
-    lists = []
-    for t in three:
-        sl = starlists.StarList(name=names, x=x0 + rng.normal(0, 1e-3, n), y=y0 + rng.normal(0, 1e-3, n),
-                                m=m0, xe=np.full(n, 1e-3), ye=np.full(n, 1e-3), me=np.full(n, 0.02))
-        sl.meta['list_time'] = t
-        lists.append(sl)
-
-    def run(**kw):
-        msc = align.MosaicSelfRef(lists, dr_tol=[0.1, 0.05], dm_tol=1,
-                                  motion_models=['Fixed', 'Linear', 'Parallax'], fixed_params_dict=dict(fixed),
-                                  trans_class=transforms.PolyTransform, trans_args={'order': 1},
-                                  init_guess_mode='name', mag_trans=False,
-                                  save_plot=False, save_object=False, verbose=0, **kw)
-        msc.fit()
-        return set(np.asarray(msc.ref_table['motion_model_used']).astype(str))
-
-    assert run() == {'Linear'}
-    assert run(min_epochs={'Parallax': 3}) == {'Parallax'}
-
-    # Validation: names are normalized, None means n_params, bad values raise.
-    assert motion_model.check_min_epochs(None) is None
-    assert motion_model.check_min_epochs({'parallax': 5, 'Linear': None}) == {'Parallax': 5, 'Linear': 2}
-    for bad, err, match in [({'Paralax': 4}, ValueError, 'unknown motion model'),
-                            ({'Parallax': 2}, ValueError, 'below'),
-                            ({'Parallax': 3.5}, ValueError, 'whole number'),
-                            (4, TypeError, None)]:
-        with pytest.raises(err, match=match):
-            motion_model.check_min_epochs(bad)
-    with pytest.raises(ValueError, match='below'):
-        align.MosaicSelfRef(lists, dr_tol=0.1, min_epochs={'Parallax': 2})
+    monkeypatch.setattr(motion_model.Parallax, 'min_epochs', 3)
+    assert fit(three) == {'Parallax'}
+    monkeypatch.setattr(motion_model.Parallax, 'min_epochs', 5)
+    assert fit(four) == {'Linear'}
+    # None means n_params, and a value below n_params counts as n_params.
+    monkeypatch.setattr(motion_model.Parallax, 'min_epochs', None)
+    assert motion_model.Parallax.required_epochs() == 3
+    monkeypatch.setattr(motion_model.Parallax, 'min_epochs', 2)
+    assert motion_model.Parallax.required_epochs() == 3

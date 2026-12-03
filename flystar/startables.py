@@ -958,8 +958,7 @@ class StarTable(Table):
             processes=1,
             chunksize=None,
             mp_star_threshold=100_000,
-            verbose=True,
-            min_epochs=None
+            verbose=True
     ):
         """Fit velocity for star table
 
@@ -971,14 +970,14 @@ class StarTable(Table):
             The behavior is as follows:
             1. If 'motion_model_input' column is NOT in table:
 
-                - Use the most complex model that has enough epochs for it (n_fit >= its required epochs; see min_epochs).
+                - Use the most complex model that has enough epochs for it (n_fit >= its required epochs, MotionModel.required_epochs()).
                 - If multiple models are supplied, prioritize the model with the most parameters to fit.
                 - If multiple models require the same number of epochs, raise AssertionError: not sure which to use.
 
             2. If 'motion_model_input' column IS in table:
 
                 - Use the model specified in the 'motion_model_input' column.
-                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough epochs for it (n_fit >= its required epochs; see min_epochs) among the provided motion_models and 'motion_model_input'.
+                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough epochs for it (n_fit >= its required epochs, MotionModel.required_epochs()) among the provided motion_models and 'motion_model_input'.
 
             The actual used motion model is stored in the 'motion_model_used' column. The default motion_models are [Empty, Fixed, Linear].
         fixed_params_dict : dict, optional
@@ -988,12 +987,6 @@ class StarTable(Table):
             - The keys should match the fixed parameter names in the motion models. See MotionModel class for details.
             - Each parameter is resolved in the order fixed_params_dict -> table column -> table metadata, so an entry here outranks a same-named column or metadata entry.
             - The values actually used are written back under '<param>': to metadata if uniform and no such column exists, otherwise to the column, with a disagreeing caller's column moved aside to '<param>_orig', by default None
-        min_epochs : dict, optional
-            Fewest distinct epochs before a model is chosen for a star, for
-            this call only, keyed by model name, e.g. ``{'Parallax': 4}``;
-            ``None`` as a value means the model's ``n_params``. Models not
-            listed keep their class default (``MotionModel.min_epochs``; 4 for
-            Parallax). By default None.
         weighting : str, optional
             Uncertainty weighting, 'std' for weight=1/xe(ye) or 'var' for weight=1/xe(ye)**2, by default 'var'
         absolute_sigma : bool, optional
@@ -1060,7 +1053,6 @@ class StarTable(Table):
         KeyError
             If required columns 'x' and 'y' are missing in the table.
         """
-        min_epochs = motion_model.check_min_epochs(min_epochs)
         ###########################
         ####### Check Params ######
         ###########################
@@ -1137,8 +1129,7 @@ class StarTable(Table):
                 select_stars=None, keep_existing=keep_existing,
                 bootstrap=bootstrap, seed=seed, mask_value=mask_value, mask_lists=mask_lists,
                 fill_value=fill_value, art_star=art_star, processes=processes,
-                chunksize=chunksize, mp_star_threshold=mp_star_threshold, verbose=verbose,
-                min_epochs=min_epochs
+                chunksize=chunksize, mp_star_threshold=mp_star_threshold, verbose=verbose
             )
 
             for col_name in sub_table.colnames:
@@ -1196,11 +1187,11 @@ class StarTable(Table):
                     motion_models.append(all_mm_map[mm_name])
 
             # Sort motion models by required epochs
-            motion_models = sorted(motion_models, key=lambda mm: motion_model.required_epochs(mm, min_epochs))
+            motion_models = sorted(motion_models, key=lambda mm: mm.required_epochs())
 
         input_mm_map = {mm.name: mm for mm in motion_models}
 
-        mm_n_params = np.sort([motion_model.required_epochs(mm, min_epochs) for mm in motion_models])
+        mm_n_params = np.sort([mm.required_epochs() for mm in motion_models])
         if 'motion_model_input' not in self.colnames:
             # If motion_model_input column is not provided, assert that the models' required epochs are unique and sorted
             # Otherwise the fitter does not know which motion model to use based on n_obs
@@ -1364,7 +1355,7 @@ class StarTable(Table):
         if 'motion_model_input' in self.colnames:
             # Determine which motion model to use based on motion_model_input column
             # If n_fit < required_epochs() for the input motion model, use the most complicated motion model with n_fit >= required_epochs()
-            required_params = np.array([motion_model.required_epochs(all_mm_map[mm_name], min_epochs) for mm_name in self['motion_model_input']])
+            required_params = np.array([all_mm_map[mm_name].required_epochs() for mm_name in self['motion_model_input']])
             reassign_mm = n_fit < required_params
 
             # Each model's demote setting decides which under-detected stars keep it.
