@@ -50,6 +50,26 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   crowded fields discarded good matches and split one star into several
   reference rows. Pass ``matching='legacy'`` to reproduce earlier results.
 
+Bug fixes
+---------
+
+- In the iterations after the first, a reference star refit from a single
+  epoch no longer keeps an inconsistent position. The fast path that
+  averages such stars (``combine_lists_xym``) set ``x0``/``y0`` to the new
+  epoch's position but left ``t0`` and the motion parameters from the earlier
+  fit, so the star was propagated with its old velocity from the wrong epoch.
+  With epochs clustered in time this broke the matching, and stars split into
+  several reference rows. ``x0``/``y0`` are now shifted so that the star's
+  existing trajectory passes through the new position; its motion parameters
+  and ``t0`` are kept. Introduced in cea7916.
+- ``Parallax`` is again chosen only for stars with at least 4 epochs, as in
+  ``mm_rework``. Three epochs determine its five parameters, but three epochs
+  in one season cannot separate the parallax from the proper motion, and the
+  poor fit then broke the matching at other epochs. The new ``min_epochs``
+  attribute of a motion model sets the fewest epochs before the model is
+  chosen (``None``, the default, means ``n_params``); only model selection
+  uses it. Set ``motion_model.Parallax.min_epochs = None`` to allow 3 epochs.
+
 0.1.0 (2026-08-26)
 ==================
 

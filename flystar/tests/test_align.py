@@ -2891,3 +2891,51 @@ def test_get_predicted_positions_is_deprecated_alias():
         np.testing.assert_allclose(a, b)
 
     return None
+
+
+def test_refit_from_one_epoch_drops_stale_motion():
+    """
+    In iterations after the first, the per-list columns are cleared and
+    refilled one starlist at a time, so after the first list every matched
+    star has a single epoch and goes through combine_lists_xym. That star
+    must become Fixed at that epoch: if it keeps the t0 and vx/vy of the
+    previous iteration's fit, its predicted position for the next list is
+    the new x0 moved by the old velocity from the old t0. With epochs
+    clustered in time and proper motions of a few mas/yr, that is enough to
+    break the matching, and stars split into several reference rows.
+    """
+    rng = np.random.default_rng(11)
+    n = 150
+    names = np.array([f's{i:03d}' for i in range(n)])
+    x0 = rng.uniform(-5, 5, n)                    # arcsec
+    y0 = rng.uniform(-5, 5, n)
+    vx = rng.normal(0, 0.005, n)                  # arcsec/yr
+    vy = rng.normal(0, 0.005, n)
+    m0 = rng.uniform(12, 18, n)
+    t0 = 2017.0
+    pos_err = 0.001
+    # Three epochs within 46 days, then a sparser, longer baseline.
+    times = [2015.43, 2015.49, 2015.56, 2016.33, 2016.53, 2017.43, 2018.36, 2019.49]
+
+    lists = []
+    for t in times:
+        x = x0 + vx * (t - t0) + rng.normal(0, pos_err, n)
+        y = y0 + vy * (t - t0) + rng.normal(0, pos_err, n)
+        sl = starlists.StarList(name=names, x=x, y=y, m=m0 + rng.normal(0, 0.02, n),
+                                xe=np.full(n, pos_err), ye=np.full(n, pos_err),
+                                me=np.full(n, 0.02))
+        sl.meta['list_time'] = t
+        lists.append(sl)
+
+    msc = align.MosaicSelfRef(lists, dr_tol=[0.2, 0.2, 0.1, 0.1, 0.08, 0.08], dm_tol=1,
+                              motion_models=['Fixed', 'Linear'],
+                              trans_class=transforms.PolyTransform, trans_args={'order': 1},
+                              init_guess_mode='name', mag_trans=False,
+                              save_plot=False, save_object=False, verbose=0)
+    msc.fit()
+    tab = msc.ref_table
+
+    n_detect = np.isfinite(np.asarray(tab['x'], dtype=float)).sum(axis=1)
+    assert len(tab) == n, f'{len(tab)} reference rows for {n} stars: stars were split'
+    assert np.all(n_detect == len(times)), \
+        f'{np.count_nonzero(n_detect < len(times))} stars missed at least one epoch'

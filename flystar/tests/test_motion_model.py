@@ -1785,3 +1785,39 @@ def test_orbit_with_initial_elements_is_not_demoted():
     assert tab['motion_model_used'][1] == 'Linear'
 
     return None
+
+
+def test_parallax_requires_min_epochs():
+    """
+    Parallax is chosen only for a star with at least Parallax.min_epochs (4)
+    epochs: three determine the fit, but three epochs in one season cannot
+    separate the parallax from the proper motion. With three, the star falls
+    back to Linear; with four, it gets Parallax. min_epochs only moves the
+    selection, so lowering it to n_params restores the 3-epoch choice.
+    """
+    assert motion_model.Parallax.required_epochs() == 4
+    assert motion_model.Linear.required_epochs() == motion_model.Linear.n_params
+
+    fixed = {'ra': 17.76, 'dec': -28.933, 'pa': 0.0, 'obsLocation': 'earth'}
+
+    def fit(epochs):
+        epochs = np.asarray(epochs, dtype=float)
+        x = np.vstack([0.003 * (epochs - 2015.5)] * 2)
+        y = np.vstack([-0.002 * (epochs - 2015.5)] * 2)
+        tab = _two_star_table(x, y, epochs)
+        tab['motion_model_input'] = np.array(['Parallax', 'Parallax'], dtype='U12')
+        tab.fit_motion_models(motion_models=['Linear', 'Parallax'],
+                              fixed_params_dict=dict(fixed), verbose=False)
+        return list(np.asarray(tab['motion_model_used']).astype(str))
+
+    three = [2015.43, 2015.49, 2015.56]
+    assert fit(three) == ['Linear', 'Linear']
+    assert fit(three + [2016.33]) == ['Parallax', 'Parallax']
+
+    saved = motion_model.Parallax.min_epochs
+    try:
+        motion_model.Parallax.min_epochs = None
+        assert motion_model.Parallax.required_epochs() == motion_model.Parallax.n_params
+        assert fit(three) == ['Parallax', 'Parallax']
+    finally:
+        motion_model.Parallax.min_epochs = saved

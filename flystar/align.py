@@ -2086,8 +2086,41 @@ class MosaicSelfRef(object):
             # the number of starlists.
             if self.verbose > 0:
                 print(f'Fixed/Empty motion model: combining lists for {np.count_nonzero(simple_idxs)} stars.')
+            # combine_lists_xym sets x0/y0 to the average position, which is
+            # right for a Fixed star but not for one that already moves: a
+            # star seen at one epoch so far this iteration can still carry
+            # t0 and motion parameters from an earlier fit or from the input
+            # catalog (each iteration clears the per-list columns, not the
+            # aggregates), and predict_positions keeps moving it with them.
+            # Keep that motion and its t0, and shift x0/y0 so the trajectory
+            # passes through the new position: x0 += (x_obs - x_pred(t_obs)).
+            # For a Fixed star x_pred == x0 and this is a no-op.
+            valid = np.isfinite(self.ref_table['x']) & np.isfinite(self.ref_table['y'])
+            if weighted_xy:
+                valid &= np.isfinite(self.ref_table['xe']) & np.isfinite(self.ref_table['ye'])
+            moving = simple_idxs & (valid.sum(axis=1) == 1)
+            if 't0' in self.ref_table.colnames:
+                moving &= np.isfinite(self.ref_table['t0'])
+            else:
+                moving[:] = False
+            moving_idx = np.flatnonzero(moving)
+            if len(moving_idx) > 0:
+                v = valid[moving_idx]
+                if 't' in self.ref_table.colnames:
+                    t_obs = np.asarray(self.ref_table['t'][moving_idx], dtype=float)[v]
+                else:
+                    t_obs = np.asarray(self.ref_table.meta['list_times'], dtype=float)[np.argmax(v, axis=1)]
+                x_pred, y_pred, _, _ = self.ref_table[moving_idx].predict_positions(
+                    t_obs[:, np.newaxis], fixed_params_dict=self.fixed_params_dict)
+                # Offset of the old trajectory at t_obs from the old x0/y0.
+                dx = np.reshape(x_pred, -1) - np.asarray(self.ref_table['x0'][moving_idx], dtype=float)
+                dy = np.reshape(y_pred, -1) - np.asarray(self.ref_table['y0'][moving_idx], dtype=float)
             self.ref_table.combine_lists_xym(weighted_xy=weighted_xy, weighted_m=weighted_m, select_stars=simple_idxs,
                                              absolute_sigma=self.absolute_sigma)
+            if len(moving_idx) > 0:
+                ok = np.isfinite(dx) & np.isfinite(dy)
+                self.ref_table['x0'][moving_idx[ok]] -= dx[ok]
+                self.ref_table['y0'][moving_idx[ok]] -= dy[ok]
 
         if np.any(complex_idxs):
             self.ref_table.fit_motion_models(

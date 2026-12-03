@@ -970,14 +970,14 @@ class StarTable(Table):
             The behavior is as follows:
             1. If 'motion_model_input' column is NOT in table:
 
-                - Use the most complex model that has enough parameters to fit the data (n_fit >= n_params).
+                - Use the most complex model that has enough epochs for it (n_fit >= mm.required_epochs()).
                 - If multiple models are supplied, prioritize the model with the most parameters to fit.
-                - If multiple models have the same number of parameters, raise AssertionError: not sure which to use.
+                - If multiple models require the same number of epochs, raise AssertionError: not sure which to use.
 
             2. If 'motion_model_input' column IS in table:
 
                 - Use the model specified in the 'motion_model_input' column.
-                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough parameters to fit the data (n_fit >= n_params) among the provided motion_models and 'motion_model_input'.
+                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough epochs for it (n_fit >= mm.required_epochs()) among the provided motion_models and 'motion_model_input'.
 
             The actual used motion model is stored in the 'motion_model_used' column. The default motion_models are [Empty, Fixed, Linear].
         fixed_params_dict : dict, optional
@@ -1187,16 +1187,16 @@ class StarTable(Table):
                     motion_models.append(all_mm_map[mm_name])
 
             # Sort motion models by required epochs
-            motion_models = sorted(motion_models, key=lambda mm: mm.n_params)
+            motion_models = sorted(motion_models, key=lambda mm: mm.required_epochs())
 
         input_mm_map = {mm.name: mm for mm in motion_models}
 
-        mm_n_params = np.sort([mm.n_params for mm in motion_models])
+        mm_n_params = np.sort([mm.required_epochs() for mm in motion_models])
         if 'motion_model_input' not in self.colnames:
-            # If motion_model_input column is not provided, assert that motion model n_params are unique and sorted
+            # If motion_model_input column is not provided, assert that the models' required epochs are unique and sorted
             # Otherwise the fitter does not know which motion model to use based on n_obs
             assert len(mm_n_params) == len(set(mm_n_params)), \
-                f"fit_motion_models: Provided motion model n_params are not unique! Motion Models are: {[_.name for _ in motion_models]}" + '\n' + "Cannot decide which motion model to use based on n_obs. Please provide unique motion_models or a 'motion_model_input' column."
+                f"fit_motion_models: Provided motion models' required epochs are not unique! Motion Models are: {[_.name for _ in motion_models]}" + '\n' + "Cannot decide which motion model to use based on n_obs. Please provide unique motion_models or a 'motion_model_input' column."
 
 
         ###########################
@@ -1354,8 +1354,8 @@ class StarTable(Table):
         ###########################
         if 'motion_model_input' in self.colnames:
             # Determine which motion model to use based on motion_model_input column
-            # If n_fit < n_params for the input motion model, use the most complicated motion model with n_fit >= n_params
-            required_params = np.array([all_mm_map[mm_name].n_params for mm_name in self['motion_model_input']])
+            # If n_fit < required_epochs() for the input motion model, use the most complicated motion model with n_fit >= required_epochs()
+            required_params = np.array([all_mm_map[mm_name].required_epochs() for mm_name in self['motion_model_input']])
             reassign_mm = n_fit < required_params
 
             # Each model's demote setting decides which under-detected stars keep it.
@@ -1374,7 +1374,7 @@ class StarTable(Table):
             self['motion_model_used'][reassign_mm] = np.array([motion_models[d].name for d in mm_digitized], dtype=f'U{_MOTION_MODEL_NAME_WIDTH}')
 
         else:
-            # If motion_model_input column is not provided, use the most complicated model in motion_models with n_fit >= n_params.
+            # If motion_model_input column is not provided, use the most complicated model in motion_models with n_fit >= required_epochs().
             mm_digitized = np.digitize(
                 x=n_fit,
                 bins=mm_n_params
