@@ -137,6 +137,7 @@ class MosaicSelfRef(object):
             # Motion model parameters
             motion_models=['Empty', 'Fixed'],
             fixed_params_dict=None,
+            min_epochs=None,
             vel_weights='var',
             absolute_sigma=True,
             # Advanced options
@@ -347,6 +348,13 @@ class MosaicSelfRef(object):
             Dictionary of motion model fixed parameters, e.g., ra, dec, pa, obsLocation, 
             t0, etc. See motion_model classes for details.
             By default None.
+        min_epochs : None or dict, optional
+            Fewest distinct epochs before a motion model is chosen for a star,
+            for this run only, keyed by model name, e.g. ``{'Parallax': 4}``.
+            A value of None means the model's ``n_params`` (3 for Parallax).
+            Models not listed keep their class default
+            (``MotionModel.min_epochs``: 4 for Parallax, ``n_params`` for the
+            others). Only model selection uses it. By default None.
         vel_weights : str, optional
             Either 'var' (def) or 'std', depending on whether you want to weight the motion model
             fits by the variance or standard deviation of the position data, by default 'var'.
@@ -500,6 +508,7 @@ class MosaicSelfRef(object):
         self.absolute_sigma = absolute_sigma
         self.inherit_n_detect = inherit_n_detect
         self.fixed_params_dict = fixed_params_dict
+        self.min_epochs = motion_model.check_min_epochs(min_epochs)
         # MosaicToRef overwrites this when the caller passes a list.
         # An empty value freezes nobody, which is today's refit.
         self.init_guess_mode = init_guess_mode
@@ -798,6 +807,7 @@ class MosaicSelfRef(object):
             'mag_lim': self.mag_lim,
             'motion_models': self.motion_models,
             'fixed_params_dict': self.fixed_params_dict,
+            'min_epochs': self.min_epochs,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
             'iter_callback': self.iter_callback,
@@ -2134,7 +2144,8 @@ class MosaicSelfRef(object):
                 processes=processes,
                 chunksize=chunksize,
                 mp_star_threshold=mp_star_threshold,
-                verbose=self.verbose
+                verbose=self.verbose,
+                min_epochs=self.min_epochs
             )
             # Combine (transformed) magnitudes
             if 'me' in self.ref_table.colnames:
@@ -2734,7 +2745,8 @@ class MosaicSelfRef(object):
                     processes=processes,
                     chunksize=chunksize,
                     mp_star_threshold=mp_star_threshold,
-                    verbose=False
+                    verbose=False,
+                    min_epochs=self.min_epochs
                 )
 
                 # Save proper motion fit results to output arrays, as
@@ -2921,6 +2933,7 @@ class MosaicToRef(MosaicSelfRef):
         # Motion model parameters
         motion_models=['Empty', 'Fixed'],
         fixed_params_dict=None,
+        min_epochs=None,
         vel_weights='var',
         absolute_sigma=True,
         # Advanced options
@@ -3203,6 +3216,10 @@ class MosaicToRef(MosaicSelfRef):
         fixed_params_dict : None or dict, optional
             Dictionary of fixed parameters for motion models
 
+        min_epochs : None or dict, optional
+            Fewest distinct epochs before a motion model is chosen for a star,
+            for this run only, e.g. ``{'Parallax': 4}``. See MosaicSelfRef.
+
         vel_weights : str, optional
             Either 'var' (def) or 'std', depending on whether you want to weight the motion model
             fits by the variance or standard deviation of the position data
@@ -3352,6 +3369,7 @@ class MosaicToRef(MosaicSelfRef):
             motion_models=motion_models,
             # motion_model_for_new_star=motion_model_for_new_star,
             fixed_params_dict=fixed_params_dict,
+            min_epochs=min_epochs,
             vel_weights=vel_weights,
             absolute_sigma=absolute_sigma,
             # Advanced options
@@ -3539,6 +3557,7 @@ class MosaicToRef(MosaicSelfRef):
             'ref_mag_lim': self.ref_mag_lim,
             'motion_models': self.motion_models,
             'fixed_params_dict': self.fixed_params_dict,
+            'min_epochs': self.min_epochs,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
             'iter_callback': self.iter_callback,

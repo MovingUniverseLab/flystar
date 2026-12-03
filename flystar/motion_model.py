@@ -167,7 +167,9 @@ class MotionModel(ABC):
     # None means n_params, the fewest that can determine the fit. A model can
     # ask for more when the minimal fit is too poorly constrained to be useful
     # (see Parallax). Only model selection uses it; the fit itself still runs
-    # whenever it has n_params epochs. Read it through required_epochs().
+    # whenever it has n_params epochs. This is the default; a run overrides it
+    # with the min_epochs argument of fit_motion_models or the aligners, read
+    # through the module-level required_epochs(model, min_epochs).
     min_epochs = None
 
     # What to do with a star that requests this model but has fewer than
@@ -2227,6 +2229,82 @@ def organize_motion_models(motion_models):
     # Sort by increasing n_params
     motion_model_classes = sorted(motion_model_classes, key=lambda mm: mm.n_params)
     return motion_model_classes
+
+def check_min_epochs(min_epochs):
+    """
+    Validate a per-run ``min_epochs`` override and normalize its keys.
+
+    Parameters
+    ----------
+    min_epochs : dict or None
+        Fewest distinct epochs before a model is chosen for a star, keyed by
+        model name (any capitalization) or class, e.g. ``{'Parallax': 4}``. A
+        value of None means the model's ``n_params``. Models not listed keep
+        their class default (``MotionModel.required_epochs()``).
+
+    Returns
+    -------
+    dict or None
+        ``{canonical model name: int}``, or None if ``min_epochs`` is None.
+
+    Raises
+    ------
+    TypeError
+        If ``min_epochs`` is not a dict.
+    ValueError
+        If a name is not a motion model, or a value is not a whole number or
+        is below the model's ``n_params``, the fewest epochs that can
+        determine its fit.
+    """
+    if min_epochs is None:
+        return None
+    if not isinstance(min_epochs, dict):
+        raise TypeError(f"min_epochs must be a dict keyed by motion model name, e.g. "
+                        f"{{'Parallax': 4}}, or None; got {type(min_epochs).__name__}.")
+    mm_map = motion_model_map()
+    out = {}
+    for key, value in min_epochs.items():
+        if isinstance(key, type) and issubclass(key, MotionModel):
+            name = key.name
+        else:
+            name = str(key).capitalize()
+        if name not in mm_map:
+            raise ValueError(f"min_epochs: unknown motion model {key!r}. "
+                             f"Available motion models are: {', '.join(mm_map)}.")
+        mm = mm_map[name]
+        if value is None:
+            out[name] = mm.n_params
+            continue
+        if (not np.isscalar(value)) or (int(value) != value):
+            raise ValueError(f"min_epochs[{name!r}] must be a whole number or None, got {value!r}.")
+        if value < mm.n_params:
+            raise ValueError(f"min_epochs[{name!r}] = {value} is below {name}.n_params = "
+                             f"{mm.n_params}, the fewest epochs that can determine its fit.")
+        out[name] = int(value)
+    return out
+
+
+def required_epochs(mm, min_epochs=None):
+    """
+    Fewest distinct epochs a star needs before ``mm`` is chosen, for this run.
+
+    Parameters
+    ----------
+    mm : MotionModel subclass
+        The motion model.
+    min_epochs : dict or None, optional
+        A per-run override, already passed through ``check_min_epochs``.
+
+    Returns
+    -------
+    int
+        The override for ``mm`` if there is one, otherwise
+        ``mm.required_epochs()``.
+    """
+    if min_epochs and (mm.name in min_epochs):
+        return min_epochs[mm.name]
+    return mm.required_epochs()
+
 
 # Orbit and the freeze mask. Newtonian sky positions come from
 # flystar.orbits. Fixed versus fit is not a second class.

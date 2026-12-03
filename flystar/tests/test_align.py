@@ -2897,8 +2897,9 @@ def test_refit_from_one_epoch_drops_stale_motion():
     """
     In iterations after the first, the per-list columns are cleared and
     refilled one starlist at a time, so after the first list every matched
-    star has a single epoch and goes through combine_lists_xym. That star
-    must become Fixed at that epoch: if it keeps the t0 and vx/vy of the
+    star has a single epoch and goes through combine_lists_xym. Its x0/y0
+    must be shifted so that its trajectory passes through the new position:
+    if x0 is set to the new position while t0 and vx/vy stay from the
     previous iteration's fit, its predicted position for the next list is
     the new x0 moved by the old velocity from the old t0. With epochs
     clustered in time and proper motions of a few mas/yr, that is enough to
@@ -2939,3 +2940,42 @@ def test_refit_from_one_epoch_drops_stale_motion():
     assert len(tab) == n, f'{len(tab)} reference rows for {n} stars: stars were split'
     assert np.all(n_detect == len(times)), \
         f'{np.count_nonzero(n_detect < len(times))} stars missed at least one epoch'
+
+
+def test_min_epochs_per_run():
+    """
+    The aligners pass min_epochs to every motion fit of the run. With three
+    epochs, Parallax is chosen only when the run sets {'Parallax': 3}; the
+    class default (4) stays as it was, and a bad value fails at construction.
+    """
+    rng = np.random.default_rng(5)
+    n = 40
+    names = np.array([f's{i:03d}' for i in range(n)])
+    x0 = rng.uniform(-5, 5, n)
+    y0 = rng.uniform(-5, 5, n)
+    m0 = rng.uniform(12, 18, n)
+    times = [2015.43, 2015.49, 2015.56]
+    lists = []
+    for t in times:
+        sl = starlists.StarList(name=names, x=x0 + rng.normal(0, 1e-3, n),
+                                y=y0 + rng.normal(0, 1e-3, n), m=m0,
+                                xe=np.full(n, 1e-3), ye=np.full(n, 1e-3), me=np.full(n, 0.02))
+        sl.meta['list_time'] = t
+        lists.append(sl)
+    fixed = {'ra': 262.36, 'dec': -30.98, 'pa': 0.0, 'obsLocation': 'earth'}
+
+    def used(**kw):
+        msc = align.MosaicSelfRef(lists, dr_tol=[0.1, 0.05], dm_tol=1,
+                                  motion_models=['Fixed', 'Linear', 'Parallax'],
+                                  fixed_params_dict=dict(fixed),
+                                  trans_class=transforms.PolyTransform, trans_args={'order': 1},
+                                  init_guess_mode='name', mag_trans=False,
+                                  save_plot=False, save_object=False, verbose=0, **kw)
+        msc.fit()
+        return set(np.asarray(msc.ref_table['motion_model_used']).astype(str))
+
+    assert used() == {'Linear'}
+    assert used(min_epochs={'Parallax': 3}) == {'Parallax'}
+    assert motion_model.Parallax.min_epochs == 4
+    with pytest.raises(ValueError, match='below'):
+        align.MosaicSelfRef(lists, dr_tol=0.1, min_epochs={'Parallax': 2})

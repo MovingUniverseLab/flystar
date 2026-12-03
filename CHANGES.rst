@@ -66,9 +66,14 @@ Bug fixes
   ``mm_rework``. Three epochs determine its five parameters, but three epochs
   in one season cannot separate the parallax from the proper motion, and the
   poor fit then broke the matching at other epochs. The new ``min_epochs``
-  attribute of a motion model sets the fewest epochs before the model is
-  chosen (``None``, the default, means ``n_params``); only model selection
-  uses it. Set ``motion_model.Parallax.min_epochs = None`` to allow 3 epochs.
+  argument of ``MosaicSelfRef``, ``MosaicToRef`` and
+  ``StarTable.fit_motion_models`` sets, for that run, the fewest epochs
+  before a model is chosen, keyed by model name: ``min_epochs={'Parallax':
+  3}`` allows 3 epochs again, and ``None`` as a value means ``n_params``.
+  Models not listed keep their default, the ``min_epochs`` class attribute
+  (4 for ``Parallax``, ``n_params`` for the others). A value below
+  ``n_params`` or an unknown model name is an error. Only model selection
+  uses it.
 
 0.1.0 (2026-08-26)
 ==================
