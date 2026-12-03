@@ -59,9 +59,10 @@ Bug fixes
   epoch's position but left ``t0`` and the motion parameters from the earlier
   fit, so the star was propagated with its old velocity from the wrong epoch.
   With epochs clustered in time this broke the matching, and stars split into
-  several reference rows. ``x0``/``y0`` are now shifted so that the star's
-  existing trajectory passes through the new position; its motion parameters
-  and ``t0`` are kept. Introduced in cea7916.
+  several reference rows. Such a star now comes out as ``fit_motion_models``
+  leaves it, and as it did before cea7916: Fixed at its measured position,
+  with NaN motion parameters, until a second epoch gives it a motion again.
+  Introduced in cea7916.
 - ``Parallax`` is again chosen only for stars with at least 4 epochs, as in
   ``mm_rework``. Three epochs determine its five parameters, but three epochs
   in one season cannot separate the parallax from the proper motion, and the

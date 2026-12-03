@@ -2096,41 +2096,38 @@ class MosaicSelfRef(object):
             # the number of starlists.
             if self.verbose > 0:
                 print(f'Fixed/Empty motion model: combining lists for {np.count_nonzero(simple_idxs)} stars.')
-            # combine_lists_xym sets x0/y0 to the average position, which is
-            # right for a Fixed star but not for one that already moves: a
-            # star seen at one epoch so far this iteration can still carry
-            # t0 and motion parameters from an earlier fit or from the input
-            # catalog (each iteration clears the per-list columns, not the
-            # aggregates), and predict_positions keeps moving it with them.
-            # Keep that motion and its t0, and shift x0/y0 so the trajectory
-            # passes through the new position: x0 += (x_obs - x_pred(t_obs)).
-            # For a Fixed star x_pred == x0 and this is a no-op.
+            self.ref_table.combine_lists_xym(weighted_xy=weighted_xy, weighted_m=weighted_m, select_stars=simple_idxs,
+                                             absolute_sigma=self.absolute_sigma)
+            # combine_lists_xym sets only x0/y0/m0 and their errors. A star
+            # with one valid epoch so far this iteration can still carry the
+            # motion model, t0, and motion parameters of an earlier fit or the
+            # input catalog (each iteration clears the per-list columns, not
+            # the aggregates), and predict_positions would move the new x0/y0
+            # with that old velocity from the old t0. Leave the star as
+            # fit_motion_models would: Fixed, with NaN motion parameters and
+            # infinite errors on them, so it stays at its measured position
+            # until a second epoch gives it a motion again.
             valid = np.isfinite(self.ref_table['x']) & np.isfinite(self.ref_table['y'])
             if weighted_xy:
                 valid &= np.isfinite(self.ref_table['xe']) & np.isfinite(self.ref_table['ye'])
-            moving = simple_idxs & (valid.sum(axis=1) == 1)
-            if 't0' in self.ref_table.colnames:
-                moving &= np.isfinite(self.ref_table['t0'])
-            else:
-                moving[:] = False
-            moving_idx = np.flatnonzero(moving)
-            if len(moving_idx) > 0:
-                v = valid[moving_idx]
-                if 't' in self.ref_table.colnames:
-                    t_obs = np.asarray(self.ref_table['t'][moving_idx], dtype=float)[v]
-                else:
-                    t_obs = np.asarray(self.ref_table.meta['list_times'], dtype=float)[np.argmax(v, axis=1)]
-                x_pred, y_pred, _, _ = self.ref_table[moving_idx].predict_positions(
-                    t_obs[:, np.newaxis], fixed_params_dict=self.fixed_params_dict)
-                # Offset of the old trajectory at t_obs from the old x0/y0.
-                dx = np.reshape(x_pred, -1) - np.asarray(self.ref_table['x0'][moving_idx], dtype=float)
-                dy = np.reshape(y_pred, -1) - np.asarray(self.ref_table['y0'][moving_idx], dtype=float)
-            self.ref_table.combine_lists_xym(weighted_xy=weighted_xy, weighted_m=weighted_m, select_stars=simple_idxs,
-                                             absolute_sigma=self.absolute_sigma)
-            if len(moving_idx) > 0:
-                ok = np.isfinite(dx) & np.isfinite(dy)
-                self.ref_table['x0'][moving_idx[ok]] -= dx[ok]
-                self.ref_table['y0'][moving_idx[ok]] -= dy[ok]
+            one_epoch = np.flatnonzero(simple_idxs & (valid.sum(axis=1) == 1))
+            if len(one_epoch) > 0:
+                if 'motion_model_used' in self.ref_table.colnames:
+                    self.ref_table['motion_model_used'][one_epoch] = 'Fixed'
+                # Only models that fit_motion_models demotes outright. Models
+                # that can keep a star on its initial values (demote 'never'
+                # or 'on-missing-init', e.g. Orbit) use those values as the
+                # starting point of their fit, so they are left alone.
+                for mm in motion_model.motion_model_map().values():
+                    if mm.name in ('Fixed', 'Empty') or mm.demote != 'always':
+                        continue
+                    for par in mm.fit_param_names:
+                        if par in ('x0', 'y0'):
+                            continue
+                        if par in self.ref_table.colnames:
+                            self.ref_table[par][one_epoch] = np.nan
+                        if par + '_err' in self.ref_table.colnames:
+                            self.ref_table[par + '_err'][one_epoch] = np.inf
 
         if np.any(complex_idxs):
             self.ref_table.fit_motion_models(
