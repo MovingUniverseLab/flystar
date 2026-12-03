@@ -971,14 +971,14 @@ class StarTable(Table):
             The behavior is as follows:
             1. If 'motion_model_input' column is NOT in table:
 
-                - Use the most complex model that has enough epochs for it (n_fit >= mm.required_epochs()).
+                - Use the most complex model that has enough epochs for it (n_fit >= its required epochs; see min_epochs).
                 - If multiple models are supplied, prioritize the model with the most parameters to fit.
                 - If multiple models require the same number of epochs, raise AssertionError: not sure which to use.
 
             2. If 'motion_model_input' column IS in table:
 
                 - Use the model specified in the 'motion_model_input' column.
-                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough epochs for it (n_fit >= mm.required_epochs()) among the provided motion_models and 'motion_model_input'.
+                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough epochs for it (n_fit >= its required epochs; see min_epochs) among the provided motion_models and 'motion_model_input'.
 
             The actual used motion model is stored in the 'motion_model_used' column. The default motion_models are [Empty, Fixed, Linear].
         fixed_params_dict : dict, optional
