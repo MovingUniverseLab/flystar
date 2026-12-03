@@ -18,6 +18,13 @@ they differ only in what the common frame *is*.
     The frame is an external reference list you supply -- Gaia, an HST catalog,
     a previous alignment. The reference is not redefined by the data.
 
+In every iteration the starlists are matched to the reference one at a time.
+In the first iteration the reference is built up as they come in: each star is
+refit after every list it is matched in. From the second iteration on, stars
+already in the reference keep their fit from the previous iteration, which used
+all epochs, while the lists are matched; all stars are refit once, after the
+last list. Only stars first added during an iteration are fit list by list.
+
 Both are constructed with their parameters and then run with ``fit()``:
 
 .. code-block:: python

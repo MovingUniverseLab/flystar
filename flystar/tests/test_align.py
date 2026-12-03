@@ -2979,3 +2979,72 @@ def test_min_epochs_per_run():
     assert motion_model.Parallax.min_epochs == 4
     with pytest.raises(ValueError, match='below'):
         align.MosaicSelfRef(lists, dr_tol=0.1, min_epochs={'Parallax': 2})
+
+
+def test_reference_held_within_later_iterations():
+    """
+    From the second iteration on, stars already in the reference keep their
+    fit from the previous iteration while the starlists are matched, and are
+    refit only after the last list. Only stars new in this iteration are fit
+    list by list. The first iteration still builds the reference list by list.
+    """
+    rng = np.random.default_rng(5)
+    n = 60
+    names = np.array([f's{i:03d}' for i in range(n)])
+    x0 = rng.uniform(-5, 5, n)
+    y0 = rng.uniform(-5, 5, n)
+    vx = rng.normal(0, 0.005, n)
+    vy = rng.normal(0, 0.005, n)
+    m0 = rng.uniform(12, 18, n)
+    times = [2015.43, 2015.49, 2016.33, 2017.43, 2018.36]
+    lists = []
+    for t in times:
+        sl = starlists.StarList(name=names,
+                                x=x0 + vx * (t - 2017) + rng.normal(0, 0.001, n),
+                                y=y0 + vy * (t - 2017) + rng.normal(0, 0.001, n),
+                                m=m0, xe=np.full(n, 0.001), ye=np.full(n, 0.001),
+                                me=np.full(n, 0.02))
+        sl.meta['list_time'] = t
+        lists.append(sl)
+
+    cols = ('x0', 'y0', 'vx', 'vy')
+    calls = []   # (iteration, list index, n rows at iteration start, changed?)
+
+    class Recorder(align.MosaicSelfRef):
+        def match_and_transform(self, *args, **kwargs):
+            self._nn = kwargs.get('nn', args[5] if len(args) > 5 else None)
+            self._n_start = len(self.ref_table)
+            self._ii = 0
+            return super().match_and_transform(*args, **kwargs)
+
+        def update_ref_table_aggregates(self, *args, **kwargs):
+            n0 = getattr(self, '_n_start', 0)
+            before = {c: np.array(self.ref_table[c][:n0], dtype=float) for c in cols
+                      if c in self.ref_table.colnames}
+            super().update_ref_table_aggregates(*args, **kwargs)
+            if getattr(self, '_nn', None) is not None:
+                changed = any(not np.array_equal(before[c], np.array(self.ref_table[c][:n0], dtype=float),
+                                                 equal_nan=True) for c in before)
+                calls.append((self._nn, self._ii, n0, changed))
+                self._ii += 1
+
+    msc = Recorder(lists, dr_tol=[0.05, 0.05, 0.05], dm_tol=1,
+                   motion_models=['Fixed', 'Linear'],
+                   trans_class=transforms.PolyTransform, trans_args={'order': 1},
+                   init_guess_mode='name', mag_trans=False,
+                   save_plot=False, save_object=False, verbose=0)
+    msc.fit()
+
+    # Drop the final re-matching pass after the last iteration, which also
+    # updates the aggregates but is not part of an iteration.
+    later = [c for c in calls if c[0] > 0 and c[1] < len(lists)]
+    assert len(later) == 2 * len(lists), calls
+    for nn, ii, n0, changed in later:
+        assert n0 > 0
+        if ii < len(lists) - 1:
+            assert not changed, f'iteration {nn}, list {ii}: held stars were refit'
+        else:
+            assert changed, f'iteration {nn}: stars were not refit after the last list'
+    # The first iteration builds the reference list by list.
+    first = [c for c in calls if c[0] == 0]
+    assert any(changed for _, ii, _, changed in first if ii > 0)

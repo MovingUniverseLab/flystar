@@ -1135,6 +1135,9 @@ class MosaicSelfRef(object):
         """
         if self.starlist_vertices is not None:
             import shapely
+        # Rows present before this iteration's first list. New stars are
+        # appended, so these are the first n_ref_at_start rows throughout.
+        n_ref_at_start = len(self.ref_table)
         for ii in range(len(self.star_lists)):
             # trans_args is this iteration's row, one dict per starlist --
             # fix_iterable_conditions normalized it to (N_iters, N_lists) --
@@ -1432,6 +1435,19 @@ class MosaicSelfRef(object):
                 keep_orig = ~np.isfinite(self.ref_table['x'][:,ii])
             else:
                 keep_orig=None
+            # After the first iteration, every star that was in the reference
+            # when this iteration began keeps its fit from the previous
+            # iteration, which used all epochs, until the last list; then all
+            # stars are refit at once. Refitting after every list instead
+            # would rebuild each star from the epochs matched so far this
+            # iteration -- one, then two close in time -- and match the next
+            # list against those poorly constrained fits. Stars first added
+            # during this iteration have no earlier fit and are still fit as
+            # their lists come in. The first iteration has no earlier fit
+            # either, so it builds the reference list by list as before.
+            if (nn is not None) and (nn > 0) and (ii < (len(self.star_lists) - 1)):
+                held = np.arange(len(self.ref_table)) < n_ref_at_start
+                keep_orig = held if keep_orig is None else (np.asarray(keep_orig, dtype=bool) | held)
             self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
 
             # Update ref list polygon

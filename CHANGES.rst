@@ -50,6 +50,27 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   crowded fields discarded good matches and split one star into several
   reference rows. Pass ``matching='legacy'`` to reproduce earlier results.
 
+Changes to the alignment loop
+-----------------------------
+
+- From the second iteration on, stars already in the reference keep their fit
+  from the previous iteration while the starlists are matched, and all stars
+  are refit once, after the last list. Before, each star was refit after every
+  list from only the epochs matched so far in that iteration -- one epoch,
+  then two close in time -- and the next list was matched against those poorly
+  constrained fits. Stars added during an iteration are still fit as their
+  lists come in, and the first iteration still builds the reference list by
+  list. On 10 simulated OB150211-like fields this left 2 rather than 10 extra
+  reference rows per field with ``matching='chi2'`` (118 rather than 140
+  with ``'legacy'``), assigned 0.7 percentage points more of the detections to
+  their own star, and reduced the median proper-motion error in 6 or 7 of the
+  10 fields. The star-to-star precision, after removing a linear field that
+  the transformations cannot distinguish from a frame error, was unchanged. On
+  OB150211 itself the leave-one-epoch-out residuals of stars matched
+  identically by both versions dropped from 1.77--1.93 to 1.71--1.74 mas
+  (median). This changes the results of every run with more than one
+  iteration.
+
 Bug fixes
 ---------
 
