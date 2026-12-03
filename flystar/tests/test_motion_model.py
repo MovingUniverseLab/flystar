@@ -3,7 +3,6 @@ import zlib
 from flystar import motion_model
 import numpy as np
 import pytest
-import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 
 def within_error(true_val, fit_val, fit_err, n_sigma=3):
@@ -358,22 +357,6 @@ def test_Parallax():
         fit_params=params,
         fixed_params_dict=fixed_params_dict
     )
-    plt.clf()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 5))
-    ax1.plot(t, x_model, color='C3', lw=2, label='Model x')
-    ax1.plot(t, x_true, color='C0', ls='--', label='True x')
-    ax1.errorbar(t, x_sim, yerr=x_true_err, fmt='o', color='C0', label='Sim x')
-    ax1.set_xlabel('t')
-    ax1.set_ylabel('x')
-    ax1.legend()
-    ax2.plot(t, y_model, color='C3', lw=2, label='Model y')
-    ax2.plot(t, y_true, color='C0', ls='--', label='True y')
-    ax2.errorbar(t, y_sim, yerr=y_true_err, fmt='o', color='C0', label='Sim y')
-    ax2.set_xlabel('t')
-    ax2.set_ylabel('y')
-    ax2.legend()
-    plt.tight_layout()
-
     # Confirm true value is within error bar of fit value
     assert np.all([within_error(true_params[param_list[i]], params[i], param_errs[i]) for i in range(len(params))])
 

@@ -1,6 +1,5 @@
 from flystar import align, match, starlists, transforms
 import numpy as np
-import pdb
 from astropy.table import Table
 
 def test_match_duplicates():
