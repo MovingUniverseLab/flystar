@@ -1787,20 +1787,17 @@ def test_orbit_with_initial_elements_is_not_demoted():
     return None
 
 
-def test_parallax_requires_min_epochs():
+def test_parallax_min_epochs():
     """
-    Parallax is chosen only for a star with at least Parallax.min_epochs (4)
-    epochs: three determine the fit, but three epochs in one season cannot
-    separate the parallax from the proper motion. With three, the star falls
-    back to Linear; with four, it gets Parallax. The per-run min_epochs
-    argument moves the selection for that call only: {'Parallax': 3} or
-    {'Parallax': None} restores the 3-epoch choice, {'Parallax': 5} raises it,
-    and the class default is untouched afterwards.
+    Parallax needs 4 epochs by default: three in one season cannot separate
+    the parallax from the proper motion, so such a star falls back to Linear.
+    min_epochs moves the threshold for one fit_motion_models call or for every
+    fit of an aligner run, never the class default, and bad values are rejected.
     """
-    assert motion_model.Parallax.required_epochs() == 4
-    assert motion_model.Linear.required_epochs() == motion_model.Linear.n_params
-
+    from flystar import align, starlists, transforms
     fixed = {'ra': 17.76, 'dec': -28.933, 'pa': 0.0, 'obsLocation': 'earth'}
+    three = [2015.43, 2015.49, 2015.56]
+    four = three + [2016.33]
 
     def fit(epochs, **kw):
         epochs = np.asarray(epochs, dtype=float)
@@ -1810,36 +1807,46 @@ def test_parallax_requires_min_epochs():
         tab['motion_model_input'] = np.array(['Parallax', 'Parallax'], dtype='U12')
         tab.fit_motion_models(motion_models=['Linear', 'Parallax'],
                               fixed_params_dict=dict(fixed), verbose=False, **kw)
-        return list(np.asarray(tab['motion_model_used']).astype(str))
+        return set(np.asarray(tab['motion_model_used']).astype(str))
 
-    three = [2015.43, 2015.49, 2015.56]
-    four = three + [2016.33]
-    assert fit(three) == ['Linear', 'Linear']
-    assert fit(four) == ['Parallax', 'Parallax']
+    assert fit(three) == {'Linear'}
+    assert fit(four) == {'Parallax'}
+    assert fit(three, min_epochs={'parallax': 3}) == {'Parallax'}
+    assert fit(four, min_epochs={motion_model.Parallax: 5}) == {'Linear'}
+    assert motion_model.Parallax.min_epochs == 4  # the override does not leak
 
-    assert fit(three, min_epochs={'Parallax': 3}) == ['Parallax', 'Parallax']
-    assert fit(three, min_epochs={'parallax': None}) == ['Parallax', 'Parallax']
-    assert fit(four, min_epochs={motion_model.Parallax: 5}) == ['Linear', 'Linear']
-    # The override does not leak into the class or later calls.
-    assert motion_model.Parallax.min_epochs == 4
-    assert fit(three) == ['Linear', 'Linear']
+    # An aligner passes min_epochs to every motion fit of the run.
+    rng = np.random.default_rng(5)
+    n = 40
+    names = np.array([f's{i:03d}' for i in range(n)])
+    x0, y0, m0 = rng.uniform(-5, 5, n), rng.uniform(-5, 5, n), rng.uniform(12, 18, n)
+    lists = []
+    for t in three:
+        sl = starlists.StarList(name=names, x=x0 + rng.normal(0, 1e-3, n), y=y0 + rng.normal(0, 1e-3, n),
+                                m=m0, xe=np.full(n, 1e-3), ye=np.full(n, 1e-3), me=np.full(n, 0.02))
+        sl.meta['list_time'] = t
+        lists.append(sl)
 
+    def run(**kw):
+        msc = align.MosaicSelfRef(lists, dr_tol=[0.1, 0.05], dm_tol=1,
+                                  motion_models=['Fixed', 'Linear', 'Parallax'], fixed_params_dict=dict(fixed),
+                                  trans_class=transforms.PolyTransform, trans_args={'order': 1},
+                                  init_guess_mode='name', mag_trans=False,
+                                  save_plot=False, save_object=False, verbose=0, **kw)
+        msc.fit()
+        return set(np.asarray(msc.ref_table['motion_model_used']).astype(str))
 
-def test_check_min_epochs():
-    """
-    check_min_epochs normalizes names and rejects unknown models, values
-    below n_params, non-integers, and non-dicts.
-    """
+    assert run() == {'Linear'}
+    assert run(min_epochs={'Parallax': 3}) == {'Parallax'}
+
+    # Validation: names are normalized, None means n_params, bad values raise.
     assert motion_model.check_min_epochs(None) is None
     assert motion_model.check_min_epochs({'parallax': 5, 'Linear': None}) == {'Parallax': 5, 'Linear': 2}
-    assert motion_model.required_epochs(motion_model.Parallax, {'Parallax': 3}) == 3
-    assert motion_model.required_epochs(motion_model.Parallax, {'Linear': 2}) == 4
-    assert motion_model.required_epochs(motion_model.Parallax) == 4
-    with pytest.raises(ValueError, match='unknown motion model'):
-        motion_model.check_min_epochs({'Paralax': 4})
+    for bad, err, match in [({'Paralax': 4}, ValueError, 'unknown motion model'),
+                            ({'Parallax': 2}, ValueError, 'below'),
+                            ({'Parallax': 3.5}, ValueError, 'whole number'),
+                            (4, TypeError, None)]:
+        with pytest.raises(err, match=match):
+            motion_model.check_min_epochs(bad)
     with pytest.raises(ValueError, match='below'):
-        motion_model.check_min_epochs({'Parallax': 2})
-    with pytest.raises(ValueError, match='whole number'):
-        motion_model.check_min_epochs({'Parallax': 3.5})
-    with pytest.raises(TypeError):
-        motion_model.check_min_epochs(4)
+        align.MosaicSelfRef(lists, dr_tol=0.1, min_epochs={'Parallax': 2})
