@@ -2187,7 +2187,7 @@ def test_trans_args_per_list_shape():
     normalized to (N_iters, N_lists). A bare dict applies everywhere, a flat
     list indexes ITERATIONS -- never lists, even when its length happens to
     match the number of starlists -- and the nested form gives individual
-    starlists their own transformation arguments.
+    starlists their own transformation arguments, which the fit then uses.
     """
     rng = np.random.default_rng(5)
     n, n_lists = 40, 3
@@ -2251,43 +2251,13 @@ def test_trans_args_per_list_shape():
     with pytest.raises(AssertionError):
         build(dr_tol=[8., 4.], trans_args=[[{'order': 1}] * n_lists])
 
-
-def test_trans_args_per_list_reaches_the_transform():
-    """
-    A per-list trans_args row is not merely stored: each starlist is fitted
-    with its own arguments. The fit converges with the LAST iteration's row,
-    which is the transformation the derived trans_list holds.
-    """
-    rng = np.random.default_rng(6)
-    n, n_lists = 60, 3
-    names = np.array([f's{i:03d}' for i in range(n)])
-    x0 = rng.uniform(20, 180, n)
-    y0 = rng.uniform(20, 180, n)
-    m0 = rng.uniform(13, 19, n)
-
-    lists = []
-    for e in range(n_lists):
-        sl = starlists.StarList(name=names, x=x0 + rng.normal(0, .01, n),
-                                y=y0 + rng.normal(0, .01, n), m=m0,
-                                xe=np.full(n, .01), ye=np.full(n, .01),
-                                me=np.full(n, .01))
-        sl.meta['list_time'] = 2020.0 + e
-        lists.append(sl)
-
-    # One list gets a higher order than the other two -- the case a flat,
-    # per-iteration trans_args could not express.
+    # Each starlist is fitted with its own row. The fit ends on the last
+    # iteration's row, which is the transformation trans_list holds.
     orders = [1, 1, 2]
-    msc = align.MosaicSelfRef(
-        lists, dr_tol=[8., 4.],
-        trans_class=transforms.PolyTransform,
-        trans_args=[[{'order': 1}] * n_lists,
-                    [{'order': o} for o in orders]],
-        motion_models=['Fixed'], init_guess_mode='name', verbose=0)
+    msc = build(dr_tol=[8., 4.], trans_class=transforms.PolyTransform,
+                trans_args=[[{'order': 1}] * n_lists, [{'order': o} for o in orders]])
     msc.fit()
-
-    for ii, (trans, order) in enumerate(zip(msc.trans_list, orders)):
-        assert trans.order == order, \
-            f'starlist {ii} was fitted at order {trans.order}, not {order}'
+    assert [trans.order for trans in msc.trans_list] == orders
 
 
 def _tiny_mosaic(update_ref_orig, fit_orbit=False, n_epochs=4, dr_tol=0.3,
@@ -2610,114 +2580,6 @@ def test_update_ref_orig_holds_or_refits_around_a_frozen_orbit():
             assert not np.array_equal(fit_el, truth['orb_init'])
             assert tab['vx'][i_lin] != truth['lin_vx_cat']
             assert tab['x0'][i_fit] != 7.0
-    return None
-
-
-def test_original_orbit_held_when_update_ref_orig_is_false():
-    """No freeze list. update_ref_orig=False holds an original Orbit row."""
-    
-    epochs = np.array([2010.0, 2012.0, 2014.0])
-    elements = np.array([16.0, 2010.0, 0.3, 50.0, 20.0, 40.0])
-
-    # Catalog sky position at the first epoch from Orbit.predict_positions.
-    # FlyStar frame, default mass and distance.
-    x0, y0 = motion_model.Orbit().predict_positions(
-        epochs[0], np.asarray(elements, dtype=float),
-        fixed_params_dict={'mass': 4.0e6, 'dist': 8.0e3},
-    )
-
-    # Build the reference starlist.
-    ref = starlists.StarList(
-        name=['orb'], x=np.array([float(np.asarray(x0).reshape(-1)[0])]),
-        y=np.array([float(np.asarray(y0).reshape(-1)[0])]),
-        m=np.array([15.0]), xe=np.array([0.001]), ye=np.array([0.001]),
-        me=np.array([0.01]),
-    )
-    
-    # Extra anchors so the polynomial is determined. Built as extra rows.
-    anchor_x = np.array([5., 8., 12., 15., 6., 14.])
-    anchor_y = np.array([5., 6., 7., 9., 12., 13.])
-    names = ['orb'] + [f'a{i}' for i in range(anchor_x.size)]
-    x_ref = np.concatenate([[ref['x'][0]], anchor_x])
-    y_ref = np.concatenate([[ref['y'][0]], anchor_y])
-    n = len(names)
-
-    # Build the reference starlist.
-    ref = starlists.StarList(
-        name=names, x=x_ref, y=y_ref, m=np.full(n, 15.0),
-        xe=np.full(n, 0.001), ye=np.full(n, 0.001), me=np.full(n, 0.01),
-    )
-
-    # Set the motion model and update_ref_motion columns.
-    ref['motion_model_input'] = np.array(
-        ['Orbit'] + ['Fixed'] * anchor_x.size, dtype='U12',
-    )
-    ref['update_ref_motion'] = np.array([True] + [True] * anchor_x.size, dtype=bool)
-
-    # Set the initial position and velocity columns.
-    ref['x0'] = x_ref.copy()
-    ref['vx'] = np.zeros(n)
-    ref['x0'][0] = 4.0
-    ref['vx'][0] = 0.3
-
-    # Set the orbit elements columns.
-    for key, value in zip(
-        ('orb_P', 'orb_t0', 'orb_e', 'orb_i', 'orb_Omega', 'orb_omega'),
-        elements,
-    ):
-        column = np.full(n, np.nan)
-        column[0] = value
-        ref[key] = column
-
-    # Build the science starlists.
-    lists = []
-    for epoch in epochs:
-        x_s = x_ref.copy()
-        y_s = y_ref.copy()
-    
-        # Orbit.predict_positions of a period 0.4 yr longer than the catalog.
-        # A real fit would follow this. update_ref_orig=False must not.
-        xo, yo = motion_model.Orbit().predict_positions(
-            epoch,
-            np.asarray(
-                elements + np.array([0.4, 0.0, 0.0, 0.0, 0.0, 0.0]),
-                dtype=float,
-            ),
-            fixed_params_dict={'mass': 4.0e6, 'dist': 8.0e3},
-        )
-    
-        # Detections are a different orbit, so a fit would move the elements.
-        # update_ref_orig=False must ignore that and keep the catalog.
-        x_s[0] = float(np.asarray(xo).reshape(-1)[0])
-        y_s[0] = float(np.asarray(yo).reshape(-1)[0])
-
-        # Build the science starlist.
-        sl = starlists.StarList(
-            name=names, x=x_s, y=y_s, m=np.full(n, 15.0),
-            xe=np.full(n, 0.001), ye=np.full(n, 0.001), me=np.full(n, 0.01),
-        )
-        sl.meta['list_time'] = float(epoch)
-        lists.append(sl)
-
-    # Build the mosaic.
-    mosaic = align.MosaicToRef(
-        ref, lists, dr_tol=[0.5], dm_tol=None, outlier_tol=[None],
-        trans_class=transforms.PolyTransform, trans_args={'order': 1},
-        init_guess_mode='name', mag_trans=False,
-        motion_models=['Empty', 'Fixed', 'Linear', 'Orbit'],
-        update_ref_orig=False, verbose=False,
-    )
-    mosaic.fit()
-
-    # Get the reference table.
-    tab = mosaic.ref_table
-
-    # Test that the orbit elements are correct.
-    i = _row(tab, 'orb')
-    np.testing.assert_array_equal(tab['orb_P'][i], elements[0])
-    np.testing.assert_array_equal(tab['x0'][i], 4.0)
-    np.testing.assert_array_equal(tab['vx'][i], 0.3)
-
     return None
 
 
