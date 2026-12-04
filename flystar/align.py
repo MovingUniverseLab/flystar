@@ -2557,7 +2557,9 @@ class MosaicSelfRef(object):
 
         all_mm_map = motion_model.motion_model_map()
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
-        motion_boot_min_epochs = np.max([mm.n_params for mm in motion_model_list])
+        # Each draw needs as many distinct epochs as model selection does, so
+        # a star keeps its model in every draw (capped at the epochs there are).
+        motion_boot_min_epochs = np.max([mm.required_epochs() for mm in motion_model_list])
 
         ### IF MEMORY PROBLEMS HERE:
         ### DEFINE MEAN, STD VARIABLES AND BUILD THEM RATHER THAN SAVING FULL ARRAY
@@ -2700,7 +2702,7 @@ class MosaicSelfRef(object):
             # for each star, and then run it through the startable fit_velocities machinery
             if calc_vel_in_bootstrap:
                 boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
-                while len(np.unique(boot_idx)) < motion_boot_min_epochs:
+                while len(np.unique(boot_idx)) < min(motion_boot_min_epochs, n_epochs):
                     boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
                 t_boot = t_arr[boot_idx]
 

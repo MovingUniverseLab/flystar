@@ -78,8 +78,10 @@ Bug fixes
   Like ``demote``, the setting applies to every later fit in the session, in
   ``StarTable.fit_motion_models`` and in the aligners. A value below
   ``n_params`` counts as ``n_params``. Only model selection uses it: a star
-  that requests ``Parallax`` in ``motion_model_input`` with fewer epochs falls
-  back to ``Linear``.
+  with fewer epochs gets the most complex model it can support from
+  ``motion_models`` (``Linear`` if listed, otherwise ``Fixed``). The
+  aligners' velocity bootstrap draws at least that many distinct epochs, so a
+  star keeps its model in every draw.
 
 0.1.0 (2026-08-26)
 ==================
