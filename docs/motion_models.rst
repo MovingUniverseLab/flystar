@@ -344,6 +344,25 @@ aligners:
    from flystar import motion_model
    motion_model.Parallax.min_epochs = 3   # allow Parallax from 3 epochs
 
+The setting lasts for the Python process, so a new script or notebook kernel
+starts again from the default. flystar reads it each time it fits, so one
+script can change it between runs:
+
+.. code-block:: python
+
+   from flystar import align
+
+   motion_model.Parallax.min_epochs = 3
+   msc1 = align.MosaicToRef(...)
+   msc1.fit()                              # run 1: Parallax from 3 epochs
+
+   motion_model.Parallax.min_epochs = 4
+   msc2 = align.MosaicToRef(...)
+   msc2.fit()                              # run 2: Parallax from 4 epochs
+
+An aligner keeps no copy of the value. If ``msc1`` fits again after the
+change, for example in a refit or a bootstrap, it uses 4.
+
 Whether such a fallback happens is set by each model's ``demote`` attribute.
 Most models use ``'always'``. ``Orbit`` uses ``'on-missing-init'``: a star
 whose ``orb_*`` columns already hold a complete set of finite initial elements

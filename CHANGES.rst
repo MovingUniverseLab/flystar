@@ -75,8 +75,11 @@ Bug fixes
       motion_model.Parallax.min_epochs = 3     # allow 3 epochs again
       motion_model.Parallax.min_epochs = None  # same: None means n_params (3)
 
-  Like ``demote``, the setting applies to every later fit in the session, in
-  ``StarTable.fit_motion_models`` and in the aligners. A value below
+  Like ``demote``, the setting applies to every later fit in the Python
+  process, in ``StarTable.fit_motion_models`` and in the aligners. flystar
+  reads it at each fit, so a script can change it between two alignment runs.
+  An aligner keeps no copy, so refitting an earlier aligner uses the current
+  value. A new process starts from the default. A value below
   ``n_params`` counts as ``n_params``. Only model selection uses it: a star
   with fewer epochs gets the most complex model it can support from
   ``motion_models`` (``Linear`` if listed, otherwise ``Fixed``). The
