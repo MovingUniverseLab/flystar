@@ -2088,6 +2088,36 @@ class MosaicSelfRef(object):
                 print(f'Fixed/Empty motion model: combining lists for {np.count_nonzero(simple_idxs)} stars.')
             self.ref_table.combine_lists_xym(weighted_xy=weighted_xy, weighted_m=weighted_m, select_stars=simple_idxs,
                                              absolute_sigma=self.absolute_sigma)
+            # combine_lists_xym sets only x0/y0/m0 and their errors. A star
+            # with one valid epoch so far this iteration can still carry the
+            # motion model, t0, and motion parameters of an earlier fit or the
+            # input catalog (each iteration clears the per-list columns, not
+            # the aggregates), and predict_positions would move the new x0/y0
+            # with that old velocity from the old t0. Leave the star as
+            # fit_motion_models would: Fixed, with NaN motion parameters and
+            # infinite errors on them, so it stays at its measured position
+            # until a second epoch gives it a motion again.
+            valid = np.isfinite(self.ref_table['x']) & np.isfinite(self.ref_table['y'])
+            if weighted_xy:
+                valid &= np.isfinite(self.ref_table['xe']) & np.isfinite(self.ref_table['ye'])
+            one_epoch = np.flatnonzero(simple_idxs & (valid.sum(axis=1) == 1))
+            if len(one_epoch) > 0:
+                if 'motion_model_used' in self.ref_table.colnames:
+                    self.ref_table['motion_model_used'][one_epoch] = 'Fixed'
+                # Only models that fit_motion_models demotes outright. Models
+                # that can keep a star on its initial values (demote 'never'
+                # or 'on-missing-init', e.g. Orbit) use those values as the
+                # starting point of their fit, so they are left alone.
+                for mm in motion_model.motion_model_map().values():
+                    if mm.name in ('Fixed', 'Empty') or mm.demote != 'always':
+                        continue
+                    for par in mm.fit_param_names:
+                        if par in ('x0', 'y0'):
+                            continue
+                        if par in self.ref_table.colnames:
+                            self.ref_table[par][one_epoch] = np.nan
+                        if par + '_err' in self.ref_table.colnames:
+                            self.ref_table[par + '_err'][one_epoch] = np.inf
 
         if np.any(complex_idxs):
             self.ref_table.fit_motion_models(
@@ -2527,7 +2557,9 @@ class MosaicSelfRef(object):
 
         all_mm_map = motion_model.motion_model_map()
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
-        motion_boot_min_epochs = np.max([mm.n_params for mm in motion_model_list])
+        # Each draw needs as many distinct epochs as model selection does, so
+        # a star keeps its model in every draw (capped at the epochs there are).
+        motion_boot_min_epochs = np.max([mm.required_epochs() for mm in motion_model_list])
 
         ### IF MEMORY PROBLEMS HERE:
         ### DEFINE MEAN, STD VARIABLES AND BUILD THEM RATHER THAN SAVING FULL ARRAY
@@ -2670,7 +2702,7 @@ class MosaicSelfRef(object):
             # for each star, and then run it through the startable fit_velocities machinery
             if calc_vel_in_bootstrap:
                 boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
-                while len(np.unique(boot_idx)) < motion_boot_min_epochs:
+                while len(np.unique(boot_idx)) < min(motion_boot_min_epochs, n_epochs):
                     boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
                 t_boot = t_arr[boot_idx]
 
