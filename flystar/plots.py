@@ -2308,17 +2308,19 @@ def plot_chi2_dist(tab, Ndetect, xlim=40, n_bins=50, boot_err=False):
     plt.show()
 
     chi2red_x = x / Ndof
+    chi2red_x[np.isinf(chi2red_x)] = np.nan
     chi2red_y = y / Ndof
+    chi2red_y[np.isinf(chi2red_y)] = np.nan
     chi2red_t = (x + y) / (2.0 * Ndof)
 
     print('Mean reduced chi^2: (Ndetect = {0:d} of {1:d})'.format(len(idx), len(tab)))
     fmt = '   {0:s} = {1:.1f} for N_detect and {2:.1f} for all'
-    med_chi2red_x_f = np.median(chi2red_x[idx])
-    med_chi2red_x_a = np.median(chi2red_x)
-    med_chi2red_y_f = np.median(chi2red_y[idx])
-    med_chi2red_y_a = np.median(chi2red_y)
-    med_chi2red_t_f = np.median(chi2red_t[idx])
-    med_chi2red_t_a = np.median(chi2red_t)
+    med_chi2red_x_f = np.nanmedian(chi2red_x[idx])
+    med_chi2red_x_a = np.nanmedian(chi2red_x)
+    med_chi2red_y_f = np.nanmedian(chi2red_y[idx])
+    med_chi2red_y_a = np.nanmedian(chi2red_y)
+    med_chi2red_t_f = np.nanmedian(chi2red_t[idx])
+    med_chi2red_t_a = np.nanmedian(chi2red_t)
     print(fmt.format('  X', med_chi2red_x_f, med_chi2red_x_a))
     print(fmt.format('  Y', med_chi2red_y_f, med_chi2red_y_a))
     print(fmt.format('Tot', med_chi2red_t_f, med_chi2red_t_a))
@@ -2759,7 +2761,7 @@ def plot_chi2_dist_mag(tab, Ndetect, xlim=40, n_bins=30, boot_err=False):
 
     print('Mean reduced chi^2: (Ndetect = {0:d} of {1:d})'.format(len(idx), len(tab)))
     fmt = '   {0:s} = {1:.1f} for N_detect and {2:.1f} for all'
-    print(fmt.format('M', np.median(chi2_m[idx] / (fnd[idx] - 2)), np.median(chi2_m / (fnd - 2))))
+    print(fmt.format('M', np.nanmedian(chi2_m[idx] / (fnd[idx] - 2)), np.nanmedian(chi2_m / (fnd - 2))))
 
     return
 
@@ -2963,8 +2965,8 @@ def plot_stars(tab, star_names, NcolMax=2, epoch_array = None, figsize=(15,25), 
         if 'motion_model_used' in tab.keys():
             print('\tMotion model:', tab['motion_model_used'][ii])
 
-        tmin = time.min()
-        tmax = time.max()
+        tmin = np.nanmin(time)
+        tmax = np.nanmax(time)
 
         dateTicLoc = plt.MultipleLocator(3)
         dateTicRng = [np.floor(tmin), np.ceil(tmax)]
@@ -2983,9 +2985,9 @@ def plot_stars(tab, star_names, NcolMax=2, epoch_array = None, figsize=(15,25), 
 
 
         # Symmetric residual ranges that cover the largest excursion in either direction.
-        maxErr = np.abs([(diffX-xerr)*res_scale, (diffX+xerr)*res_scale,
-                         (diffY-yerr)*res_scale, (diffY+yerr)*res_scale]).max()
-        maxErrM = np.abs([(diffM - merr), (diffM + merr)]).max()
+        maxErr = np.nanmax(np.abs([(diffX-xerr)*res_scale, (diffX+xerr)*res_scale,
+                         (diffY-yerr)*res_scale, (diffY+yerr)*res_scale]))
+        maxErrM = np.nanmax(np.abs([(diffM - merr), (diffM + merr)]))
 
         if maxErr > 2:
             maxErr = 2.0
