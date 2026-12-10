@@ -824,8 +824,8 @@ def _solve_tangent_point(xi_ref, eta_ref, ra_ref, dec_ref, projection, tol=1e-8,
     raise RuntimeError("startable_to_radec: the tangent-point iteration did not converge.")
 
 
-def startable_to_radec(tab, ra_ref=None, dec_ref=None, x_ref=0.0, y_ref=0.0,
-                       projection=None, scale=1.0, pa=0.0, epoch=None):
+def startable_to_radec(tab, ra_ref, dec_ref=None, *, projection, x_ref=0.0, y_ref=0.0,
+                       scale=1.0, pa=0.0, epoch=None, parallax_ref='ssb'):
     """
     Convert a StarTable's fitted positions, proper motions and parallaxes
     from FlyStar's plane back to ICRS RA, Dec, proper motions and parallax,
@@ -844,21 +844,22 @@ def startable_to_radec(tab, ra_ref=None, dec_ref=None, x_ref=0.0, y_ref=0.0,
         vy_err, pi, pi_err, t0, name, source_id. Positions in units of
         ``scale`` (arcsec by default), velocities per year, pi in the same
         units as x0.
-    ra_ref, dec_ref : float, str, Quantity, or SkyCoord, optional
-        ICRS position of the plane point (x_ref, y_ref). Defaults to the
-        projection center in ``tab.meta`` (proj_ra0, proj_dec0) written by
-        prepare_gaia_for_flystar. Accepts the same forms as
-        prepare_gaia_for_flystar's center (a SkyCoord with dec_ref=None).
+    ra_ref, dec_ref : float, str, Quantity, or SkyCoord
+        ICRS position of the plane point (x_ref, y_ref). Required. For a
+        frame built by prepare_gaia_for_flystar or project_gaia this is the
+        reference list's proj_ra0, proj_dec0 (in its ``meta``). Accepts the
+        same forms as prepare_gaia_for_flystar's center (a SkyCoord with
+        dec_ref=None).
+    projection : {'gnomonic', 'flat', 'flat_legacy'}
+        Projection of the frame. Required, keyword only. For a Gaia frame,
+        the reference list's ``meta['projection']``. For 'flat_legacy'
+        (TEMPORARY, removed before release) the proper motions are taken as
+        unrotated (J = I), matching how that mode built them.
     x_ref, y_ref : float, optional
-        Frame position of (ra_ref, dec_ref). If not (0, 0), the projection
-        center is solved for so that the inverse projection maps
-        (x_ref, y_ref) to (ra_ref, dec_ref) (Newton iteration); ra_ref and
-        dec_ref are then required.
-    projection : {'gnomonic', 'flat', 'flat_legacy'}, optional
-        Projection of the frame. Defaults to ``tab.meta['projection']``.
-        For 'flat_legacy' (TEMPORARY, removed before release) the proper
-        motions are taken as unrotated (J = I), matching how that mode
-        built them.
+        Frame position of (ra_ref, dec_ref). Default (0, 0), the projection
+        center. Otherwise the projection center is solved for so that the
+        inverse projection maps (x_ref, y_ref) to (ra_ref, dec_ref) (Newton
+        iteration).
     scale : float, optional
         Arcsec per frame unit. Default 1 (FlyStar's arcsec frame).
     pa : float, optional
@@ -868,6 +869,10 @@ def startable_to_radec(tab, ra_ref=None, dec_ref=None, x_ref=0.0, y_ref=0.0,
         If given, positions (and their errors) are propagated on the sky
         (Eq. prop, without parallax) from each star's t0 to this decimal
         year, and ref_epoch is set to it. Otherwise ref_epoch = t0.
+    parallax_ref : str, optional
+        Parallax reference point of the fitted x0, y0, recorded in the
+        output ``meta``. Default 'ssb' (Solar System barycenter), as in
+        FlyStar's Parallax model and Gaia.
 
     Returns
     -------
@@ -884,30 +889,20 @@ def startable_to_radec(tab, ra_ref=None, dec_ref=None, x_ref=0.0, y_ref=0.0,
 
     Notes
     -----
+    The frame is never read from ``tab.meta``: an alignment
+    (e.g. MosaicToRef) can shift, scale or rotate its output relative to
+    the reference list, so the caller states the frame explicitly.
+
     The parallax is reported as fitted (no refit): with the barycentric
     reference point it is directly comparable with Gaia's. Correlations
     between x and y (and between position and velocity) are not stored in
     StarTables and are taken as zero.
     """
-    meta = tab.meta
-
-    if projection is None:
-        if 'projection' not in meta:
-            raise ValueError("projection not given and not in tab.meta.")
-        projection = meta['projection']
+    # Check the projection name.
     proj._check_projection(projection)
 
-    ref_given = (ra_ref is not None) or (dec_ref is not None)
-    if isinstance(ra_ref, SkyCoord) or (ra_ref is not None and dec_ref is not None):
-        ra_ref, dec_ref = _parse_center(ra_ref, dec_ref)
-    elif ref_given:
-        raise ValueError("Give both ra_ref and dec_ref (or a SkyCoord as ra_ref).")
-    else:
-        if (x_ref, y_ref) != (0.0, 0.0):
-            raise ValueError("ra_ref and dec_ref are required when (x_ref, y_ref) != (0, 0).")
-        if ('proj_ra0' not in meta) or ('proj_dec0' not in meta):
-            raise ValueError("ra_ref, dec_ref not given and proj_ra0, proj_dec0 not in tab.meta.")
-        ra_ref, dec_ref = float(meta['proj_ra0']), float(meta['proj_dec0'])
+    # Reference sky position in degrees (dec_ref may be None for a SkyCoord).
+    ra_ref, dec_ref = _parse_center(ra_ref, dec_ref)
 
     # Frame (x, y) -> plane (xi, eta) in arcsec, east/north positive.
     mat = _plane_matrix(scale, pa)
@@ -991,7 +986,7 @@ def startable_to_radec(tab, ra_ref=None, dec_ref=None, x_ref=0.0, y_ref=0.0,
                        'x_ref': float(x_ref), 'y_ref': float(y_ref),
                        'scale': float(scale), 'pa': float(pa),
                        'epoch': None if epoch is None else float(epoch),
-                       'parallax_ref': meta.get('parallax_ref', 'unknown')})
+                       'parallax_ref': parallax_ref})
 
     return radec
 

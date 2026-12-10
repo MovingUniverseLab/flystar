@@ -330,6 +330,25 @@ def test_prepare_correct_bright_pm():
 ROUND_TRIP_CENTERS = [(266.4168, -29.0078), (150.0, 60.0)]
 
 
+def frame_of(tab):
+    """
+    The frame arguments of startable_to_radec for a Gaia reference list.
+
+    Parameters
+    ----------
+    tab : astropy Table
+        Output of prepare_gaia_for_flystar or project_gaia.
+
+    Returns
+    -------
+    kw : dict
+        ra_ref, dec_ref and projection taken from ``tab.meta``.
+    """
+    kw = dict(ra_ref=tab.meta['proj_ra0'], dec_ref=tab.meta['proj_dec0'],
+              projection=tab.meta['projection'])
+    return kw
+
+
 @pytest.mark.parametrize('proj', ['gnomonic', 'flat'])
 @pytest.mark.parametrize('ra0, dec0', ROUND_TRIP_CENTERS)
 @pytest.mark.parametrize('half_width', [60.0, 300.0, 1800.0])
@@ -343,7 +362,7 @@ def test_startable_to_radec_round_trip(proj, ra0, dec0, half_width):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         tab = analysis.prepare_gaia_for_flystar(gaia, ra0, dec0, projection=proj, pi_err_limit=10.0)
-    radec = analysis.startable_to_radec(tab)
+    radec = analysis.startable_to_radec(tab, **frame_of(tab))
 
     assert radec.meta['projection'] == proj and radec.meta['frame'] == 'icrs'
     assert radec.meta['parallax_ref'] == 'ssb'
@@ -404,7 +423,7 @@ def test_startable_to_radec_reference_point_and_rotation():
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         tab = analysis.prepare_gaia_for_flystar(gaia, ra0, dec0)
-    ref = analysis.startable_to_radec(tab)
+    ref = analysis.startable_to_radec(tab, **frame_of(tab))
 
     # The frame origin is the tangent point, but the reference sky position
     # is star i (e.g. a science target) at frame position (x0_i, y0_i): the
@@ -441,7 +460,7 @@ def test_startable_to_radec_reference_point_and_rotation():
     tab_rot['vy'] = (vxi * s + veta * c) / scale
     for col in ['x0_err', 'y0_err', 'vx_err', 'vy_err', 'pi', 'pi_err']:
         tab_rot[col] = tab[col] / scale
-    out = analysis.startable_to_radec(tab_rot, scale=scale, pa=pa)
+    out = analysis.startable_to_radec(tab_rot, **frame_of(tab), scale=scale, pa=pa)
     for col in ['ra', 'dec']:
         np.testing.assert_allclose(out[col], ref[col], rtol=0, atol=1e-11)
     for col in ['pmra', 'pmdec', 'parallax']:
@@ -452,8 +471,8 @@ def test_startable_to_radec_reference_point_and_rotation():
     tab_iso['x0_err'] = tab['y0_err']
     tab_rot['x0_err'] = tab['y0_err'] / scale
     tab_rot['y0_err'] = tab['y0_err'] / scale
-    ref_iso = analysis.startable_to_radec(tab_iso)
-    out = analysis.startable_to_radec(tab_rot, scale=scale, pa=pa)
+    ref_iso = analysis.startable_to_radec(tab_iso, **frame_of(tab))
+    out = analysis.startable_to_radec(tab_rot, **frame_of(tab), scale=scale, pa=pa)
     np.testing.assert_allclose(out['ra_error'], ref_iso['ra_error'], rtol=1e-9)
     np.testing.assert_allclose(out['dec_error'], ref_iso['dec_error'], rtol=1e-9)
 
@@ -461,7 +480,7 @@ def test_startable_to_radec_reference_point_and_rotation():
 def test_startable_to_radec_epoch():
     gaia = make_synthetic_gaia(with_corr=False)
     tab = prepare(gaia, 'gnomonic')
-    out = analysis.startable_to_radec(tab, epoch=2026.0)
+    out = analysis.startable_to_radec(tab, **frame_of(tab), epoch=2026.0)
     ra_t, dec_t = projection.propagate_on_sky(gaia['ra'], gaia['dec'], gaia['pmra'].filled(0),
                                               gaia['pmdec'].filled(0), 10.0)
     np.testing.assert_allclose(out['ra'], ra_t, rtol=0, atol=1e-11)
@@ -475,7 +494,7 @@ def test_startable_to_radec_epoch():
 def test_startable_to_radec_flat_legacy():
     gaia = make_synthetic_gaia()
     tab = prepare(gaia, 'flat_legacy')
-    out = analysis.startable_to_radec(tab)
+    out = analysis.startable_to_radec(tab, **frame_of(tab))
     np.testing.assert_allclose(out['ra'], gaia['ra'], rtol=0, atol=1e-11)
     np.testing.assert_allclose(out['dec'], gaia['dec'], rtol=0, atol=1e-11)
     has_pm = ~gaia['pmra'].mask
@@ -483,12 +502,32 @@ def test_startable_to_radec_flat_legacy():
 
 
 def test_startable_to_radec_needs_frame():
+    """
+    The frame must be passed explicitly; tab.meta is never read.
+    """
     gaia = make_synthetic_gaia()
     tab = prepare(gaia, 'gnomonic')
-    tab.meta = {}
-    with pytest.raises(ValueError):
+    ra0, dec0 = tab.meta['proj_ra0'], tab.meta['proj_dec0']
+
+    # Missing ra_ref or projection fails even though tab.meta has them.
+    with pytest.raises(TypeError):
         analysis.startable_to_radec(tab)
+    with pytest.raises(TypeError):
+        analysis.startable_to_radec(tab, ra0, dec0)
+
+    # projection is keyword only.
+    with pytest.raises(TypeError):
+        analysis.startable_to_radec(tab, ra0, dec0, 'gnomonic')
+
+    # dec_ref is needed unless ra_ref is a SkyCoord.
     with pytest.raises(ValueError):
-        analysis.startable_to_radec(tab, projection='gnomonic')
-    with pytest.raises(ValueError):
-        analysis.startable_to_radec(tab, projection='gnomonic', x_ref=1.0)
+        analysis.startable_to_radec(tab, ra0, projection='gnomonic')
+
+    # A SkyCoord center gives the same answer, and meta does not leak in.
+    tab_nometa = tab.copy()
+    tab_nometa.meta = {}
+    c = SkyCoord(ra0 * u.deg, dec0 * u.deg)
+    out = analysis.startable_to_radec(tab_nometa, c, projection='gnomonic')
+    ref = analysis.startable_to_radec(tab, **frame_of(tab))
+    np.testing.assert_array_equal(out['ra'], ref['ra'])
+    assert out.meta['parallax_ref'] == 'ssb'

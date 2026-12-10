@@ -700,9 +700,11 @@ a table with Gaia's column names and units: ``ra``, ``dec``, ``ra_error``,
 ``parallax_error``, plus ``ref_epoch`` and the spherical offsets ``dlon``,
 ``dlat`` from the reference point.
 
-It reads the projection and the center from ``meta``.
-:class:`~flystar.align.MosaicToRef` does not copy the reference list's frame
-metadata into its output table, so copy it across first:
+You must pass the frame: the center ``ra_ref``, ``dec_ref`` and the
+``projection`` (keyword only) are required. The function never reads them
+from the table's ``meta``, because an alignment can shift, scale or rotate
+its output relative to the reference list. For a table aligned to a Gaia
+reference list, take them from that list's ``meta``:
 
 .. code-block:: python
 
@@ -712,14 +714,18 @@ metadata into its output table, so copy it across first:
    msc.fit()
    tab = msc.ref_table
 
-   # Carry the Gaia frame over to the aligned table.
-   frame_keys = ['projection', 'proj_ra0', 'proj_dec0', 'frame', 'parallax_ref']
-   tab.meta.update({k: ref.meta[k] for k in frame_keys})
+   # The frame of the Gaia reference list.
+   frame = dict(ra_ref=ref.meta['proj_ra0'], dec_ref=ref.meta['proj_dec0'],
+                projection=ref.meta['projection'])
 
-   radec = analysis.startable_to_radec(tab)               # each star at its t0
-   radec_2020 = analysis.startable_to_radec(tab, epoch=2020.0)
+   radec = analysis.startable_to_radec(tab, **frame)       # each star at its t0
+   radec_2020 = analysis.startable_to_radec(tab, **frame, epoch=2020.0)
 
-For a frame not built from Gaia, pass the frame directly. ``ra_ref``,
+The center can also be a SkyCoord (with ``dec_ref`` omitted) or a
+sexagesimal string, as for :func:`~flystar.analysis.prepare_gaia_for_flystar`.
+``parallax_ref`` (default ``'ssb'``) is only recorded in the output ``meta``.
+
+For a frame that is offset, in other units or rotated, ``ra_ref``,
 ``dec_ref`` give the ICRS position of the plane point ``(x_ref, y_ref)``
 (default ``(0, 0)``), ``scale`` the arcsec per unit (for a frame in pixels),
 and ``pa`` the position angle of :math:`+y` east of north:

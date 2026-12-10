@@ -775,14 +775,17 @@ is added.
 \subsection{New utility: \code{startable\_to\_radec}}
 
 \begin{verbatim}
-radec = startable_to_radec(tab, ra_ref=None, dec_ref=None, x_ref=0.0, y_ref=0.0,
-                           projection=None, scale=1.0, pa=0.0,
-                           epoch=None)
+radec = startable_to_radec(tab, ra_ref, dec_ref=None, *, projection,
+                           x_ref=0.0, y_ref=0.0, scale=1.0, pa=0.0,
+                           epoch=None, parallax_ref='ssb')
 \end{verbatim}
 \begin{itemize}
-  \item \textbf{Frame.} \code{projection}, the center and the frame default to
-    the values in \code{tab.meta} written at ingestion; arguments override
-    them. If \code{(x\_ref, y\_ref)} is not the projection center, the
+  \item \textbf{Frame.} \code{ra\_ref}, \code{dec\_ref} and \code{projection}
+    are required and never read from \code{tab.meta}: an alignment such as
+    \code{MosaicToRef} can shift, scale or rotate its output relative to the
+    reference list, so the caller states the frame. For a Gaia frame they
+    are the reference list's \code{proj\_ra0}, \code{proj\_dec0} and
+    \code{projection}. If \code{(x\_ref, y\_ref)} is not the projection center, the
     center's RA and Dec are solved for so that \code{plane\_to\_sky} maps
     \code{(x\_ref, y\_ref)} to \code{(ra\_ref, dec\_ref)} (a two-parameter
     Newton iteration, converging in a few steps).
