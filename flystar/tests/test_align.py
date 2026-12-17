@@ -80,6 +80,79 @@ def test_MosaicSelfRef():
              '.', color='black', alpha=0.2)
     return
 
+
+@pytest.mark.parametrize('ref_index', [1, 3])
+def test_MosaicSelfRef_nonzero_ref_index(ref_index):
+    """
+    A non-zero ref_index runs and matches moving that list to the front.
+
+    Parameters
+    ----------
+    ref_index : int
+        Which of the four test lists (A, B, C, D) sets the reference frame.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    ref_index > 0 used to crash on the first table update with
+    "IndexError: index k is out of bounds for axis 1 with size k": the
+    reference list was skipped when growing the per-list columns. Once that
+    was fixed, the reference list was still matched in index order, so its
+    own measurements only reached the aggregates after the lists before it
+    had already moved the frame. Both runs below must now agree exactly,
+    with the per-list columns in each run's own input order.
+    """
+    list_files = [f'{test_data_path}/{f}' for f in ['A.lis', 'B.lis', 'C.lis', 'D.lis']]
+    lists = [starlists.StarList.from_lis_file(lf) for lf in list_files]
+    n_lists = len(lists)
+
+    # Same lists with the reference moved to the front.
+    order = [ref_index] + [ii for ii in range(n_lists) if ii != ref_index]
+    lists_front = [lists[ii] for ii in order]
+
+    # Same settings for both runs; only the list order and ref_index differ.
+    kwargs = dict(dr_tol=[3, 3], dm_tol=[1, 1],
+                  trans_class=transforms.PolyTransform,
+                  verbose=False, trans_args={'order': 2})
+
+    msc = align.MosaicSelfRef(lists, ref_index=ref_index, **kwargs)
+    msc.fit()
+
+    msc_front = align.MosaicSelfRef(lists_front, ref_index=0, **kwargs)
+    msc_front.fit()
+
+    tab = msc.ref_table
+    tab_front = msc_front.ref_table
+
+    # One column per input list, recorded as the reference.
+    assert tab['x'].shape == (len(tab), n_lists)
+    assert tab.meta['ref_list'] == ref_index
+
+    # Same stars, same aggregate positions and magnitudes.
+    assert len(tab) == len(tab_front)
+    for col in ['x0', 'y0', 'm0']:
+        np.testing.assert_allclose(tab[col], tab_front[col], rtol=0, atol=1e-8)
+    np.testing.assert_array_equal(tab['n_detect'], tab_front['n_detect'])
+
+    # Column ii of tab is list ii; in tab_front that list is at order.index(ii).
+    for ii in range(n_lists):
+        jj = order.index(ii)
+        np.testing.assert_allclose(tab['x'][:, ii], tab_front['x'][:, jj],
+                                   rtol=0, atol=1e-8, equal_nan=True)
+        np.testing.assert_allclose(msc.trans_list[ii].px.parameters,
+                                   msc_front.trans_list[jj].px.parameters,
+                                   rtol=0, atol=1e-8)
+
+    # The reference list maps onto itself.
+    np.testing.assert_allclose(msc.trans_list[ref_index].px.c1_0, 1.0, rtol=1e-3)
+    np.testing.assert_allclose(msc.trans_list[ref_index].px.c0_0, 0.0, atol=0.5)
+
+    return None
+
+
 def test_MosaicSelfRef_vel_tconst():
     """
     Cross-match and align 4 starlists using the OO version of mosaic lists.

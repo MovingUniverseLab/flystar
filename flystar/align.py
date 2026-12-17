@@ -1125,7 +1125,17 @@ class MosaicSelfRef(object):
         """
         if self.starlist_vertices is not None:
             import shapely
-        for ii in range(len(self.star_lists)):
+
+        # Visit the reference list first so it anchors the frame before any
+        # other list updates the aggregates. ii stays the list's own index
+        # (and its column in ref_table); kk is only its place in the visit.
+        list_order = self.list_processing_order()
+        n_order = len(list_order)
+
+        for kk, ii in enumerate(list_order):
+            # Is this the last list visited in this iteration?
+            is_last = (kk == n_order - 1)
+
             # trans_args is this iteration's row, one dict per starlist --
             # fix_iterable_conditions normalized it to (N_iters, N_lists) --
             # so everything below uses the entry for the list being fitted.
@@ -1413,12 +1423,13 @@ class MosaicSelfRef(object):
             self.update_ref_table_from_list(star_list, star_list_T, ii, idx_ref, idx_lis, idx2)
 
             ### Update the "average" values to be used as the reference frame for the next list.
-            keep_ref_orig = (self.update_ref_orig==False) or (self.update_ref_orig=='atend') or (self.update_ref_orig=='periter' and ii<(len(self.star_lists) - 1))
-            if keep_ref_orig and ii < (len(self.star_lists) - 1):
+            #   "Last" means the last list visited, not the highest index.
+            keep_ref_orig = (self.update_ref_orig==False) or (self.update_ref_orig=='atend') or (self.update_ref_orig=='periter' and not is_last)
+            if keep_ref_orig and not is_last:
                 keep_orig = self.ref_table['ref_orig'] | (~np.isfinite(self.ref_table['x'][:,ii]))
             elif keep_ref_orig:
                 keep_orig = self.ref_table['ref_orig']
-            elif ii < (len(self.star_lists) - 1):
+            elif not is_last:
                 keep_orig = ~np.isfinite(self.ref_table['x'][:,ii])
             else:
                 keep_orig=None
@@ -1848,6 +1859,37 @@ class MosaicSelfRef(object):
 
         return np.ones(len(keepers), dtype=bool)
 
+    def list_processing_order(self):
+        """
+        Order in which match_and_transform visits the starlists.
+
+        The reference list goes first, then the rest in index order. This
+        makes ``ref_index=k`` equivalent to moving list k to the front and
+        using ``ref_index=0``: the reference list's own measurements anchor
+        the reference frame before any other list updates the aggregates.
+        Columns in ``ref_table`` stay in input order either way.
+
+        Returns
+        -------
+        list_order : list of int, length = len(self.star_lists)
+            Starlist indices in the order they are matched.
+
+        Notes
+        -----
+        A negative ``ref_index`` keeps plain index order. That covers
+        :class:`MosaicToRef`, whose ``ref_index=-1`` means "no input list
+        is the reference".
+        """
+        n_lists = len(self.star_lists)
+        list_order = list(range(n_lists))
+
+        # Move the reference list to the front, if it is one of the lists.
+        if 0 < self.ref_index < n_lists:
+            list_order.remove(self.ref_index)
+            list_order.insert(0, self.ref_index)
+
+        return list_order
+
     def update_ref_table_from_list(self, star_list, star_list_T, ii, idx_ref, idx_lis, idx_ref_in_trans):
         """
         Parameters
@@ -1869,14 +1911,29 @@ class MosaicSelfRef(object):
 
         idx_ref_in_trans : np.array dtype=int
             The indices in the reference table (self.ref_table).
+
+        Returns
+        -------
+        None
+            ``self.ref_table`` is updated in place: grown by one list-column
+            if list ``ii`` has none yet, filled for the matched stars, and
+            grown by new rows for the unmatched ones.
         """
         ### Update the reference table for matched stars.
         #   Add the matched stars to the reference table.
-        #   For every epoch except the reference, we need to add a starlist.
+        #   Every list, the reference list included, needs its own column.
 
-        if ((self.ref_table['x'].shape[1] != len(self.star_lists)) and
-            (ii != self.ref_index) and
-            (ii >= self.ref_table['x'].shape[1])):
+        # Per-list columns are positional: list ii always writes column ii.
+        # The seed column that setup_ref_table_from_starlist() builds from the
+        # reference list is reset to invalid, so it is just a blank column 0
+        # and belongs to list 0, not to list ref_index. Grow the table whenever
+        # this list has no column yet -- including when ii == ref_index.
+        # Skipping the reference list here used to leave the table one column
+        # short for any ref_index > 0 (IndexError in copy_over_values).
+        # It is a loop because the reference list is visited first: with
+        # ref_index = k the table must grow from 1 to k + 1 columns at once.
+        # The lists before k fill their (blank) columns when their turn comes.
+        while ii >= self.ref_table['x'].shape[1]:
             # This call only grows the table by one blank list-column --
             # copy_over_values() below fills in the real x/y/m/etc data for
             # it. list_times is tracked as per-list meta, not a column, and
