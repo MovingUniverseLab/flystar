@@ -91,6 +91,16 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   take ``return_status=False``. With ``True`` they also return, per
   catalog-1 star, ``'matched'``, ``'ambiguous'`` (a candidate passed the
   tolerances but no match was kept) or ``'unmatched'``.
+- A starlist's ``w`` column is now read: a per-detection transformation
+  weight, finite and ``>= 0``. ``w == 0`` takes the detection out of every
+  step of that list's transformation (initial guess, transformation match,
+  outlier rejection, fit and bootstrap); ``w > 0`` multiplies the
+  ``trans_weights`` weight. The docstrings had long described this, but the
+  column was only copied into ``ref_table``. A starlist's own
+  ``use_in_trans`` column, which was ignored, is now an alias for ``w`` in
+  {0, 1}, so runs whose starlists carry it change. When any list has either
+  column, ``ref_table`` gets a per-list ``w`` column with each matched
+  detection's weight. Runs without them are unchanged.
 
 Bug fixes
 ---------

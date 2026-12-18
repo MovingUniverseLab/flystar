@@ -162,17 +162,28 @@ class MosaicSelfRef(object):
             An array or list of flystar.starlists.StarList objects (which are Astropy Tables).
             There should be one for each starlist and they must contain 'x', 'y', and 'm' columns.
 
-            Note that there is an optional weights column called 'w'. If this column exists
-            in any of the lists, it will be queried to determine if an individual star can be
-            used to derive the transformations between starlists. This is the most flexible way
-            to allow you to determine, as a function of time and star, which ones are good enough
-            in the transformation. Note that just because it can be used (i.e. w_in=1),
-            doesn't meant that it will be used. The mag limits and outliers still take precedence.
-            Note also that the weights that go into the transformation are
+            Each starlist may carry a per-detection weight column 'w' (finite,
+            >= 0). It decides, epoch by epoch, which detections help derive that
+            list's transformation, and how much:
 
-                star_list['w'] * ref_list['w'] * weight_from_keyword (see the weights parameter)
+            w == 0
+                The detection takes no part in the transformation: not in the
+                initial guess, the transformation match, the outlier
+                rejection, the fit or the bootstrap. It is still matched and
+                averaged into the output.
+            w > 0
+                The detection may be used, and its fit weight is
+                w * weight_from_keyword (see trans_weights).
 
-            for those stars not trimmed out by the other criteria.
+            A list without 'w' has w = 1 everywhere. A starlist's own
+            'use_in_trans' column is an alias for w in {0, 1}: False means
+            w = 0. With both columns, the weight is w where use_in_trans is
+            True and 0 where it is False. A usable detection can still be left
+            out by mag_lim or the outlier rejection. There is no reference-side
+            w: reference stars are selected by the reference table's
+            'use_in_trans', as before. When any list has 'w' or 'use_in_trans',
+            ref_table carries each matched detection's weight in a per-list
+            'w' column.
         starlist_vertices : list or array, optional
             A list or array of polygon vertices coordinates for each starlist. Initial guess will only use stars in overlapping regions defined by these polygons.
             Shape of (N_lists, N_vertices, 2) in the format of [[x1, y1], [x2, y2], ..., [xN, yN]] for each starlist, by default None
@@ -542,6 +553,14 @@ class MosaicSelfRef(object):
         self.star_lists = list_of_starlists
         self.starlist_vertices = starlist_vertices
         self.ref_index = ref_index
+
+        # Per-detection transformation weights: on when any list has 'w' or
+        # 'use_in_trans'. Reading them checks each list's values.
+        self.has_detection_weights = any(
+            ('w' in sl.colnames) or ('use_in_trans' in sl.colnames)
+            for sl in self.star_lists)
+        for sl in self.star_lists:
+            detection_weights(sl)
         self.dr_tol = dr_tol
         self.dm_tol = dm_tol
         self.trans_args = trans_args
@@ -918,6 +937,9 @@ class MosaicSelfRef(object):
         # record of removed rows.
         self.save_ref_catalog()
 
+        # Per-list detection weights, if any list has them.
+        self.setup_weight_column()
+
         for nn in range(self.iters):
 
             # If we are on subsequent iterations, remove matching results from the
@@ -1241,9 +1263,17 @@ class MosaicSelfRef(object):
             #       star_list_T is trimmed and transformed
             self.apply_mag_lim_via_use_in_trans(ref_list, ref_mag_lim)
             star_list_orig_trim = apply_mag_lim(star_list, self.mag_lim[nn][ii])  # trimmed, untransformed copy
+
+            # Detections with w == 0 take no part in the transformation: not
+            # in the initial guess, the match, the outlier rejection or the
+            # fit. w_trim holds the weights of the ones left.
+            w_trim = detection_weights(star_list_orig_trim)
+            if np.any(w_trim == 0):
+                star_list_orig_trim = star_list_orig_trim[w_trim > 0]
+                w_trim = w_trim[w_trim > 0]
             star_list_T = StarList(star_list_orig_trim, copy=True)  # trimmed, will be transformed copy
 
-            assert len(star_list_orig_trim) > 0, f"No stars remain after applying mag_lim={self.mag_lim[nn][ii]} to star_list at index {ii}. Please check your mag_lim."
+            assert len(star_list_orig_trim) > 0, f"No stars remain after applying mag_lim={self.mag_lim[nn][ii]} and w > 0 to star_list at index {ii}. Please check your mag_lim and w."
 
             ### Initial match and transform: 1st order (if we haven't already).
             if trans is None:
@@ -1343,6 +1373,7 @@ class MosaicSelfRef(object):
 
             # Determine weights in the fit.
             weight = self.get_weights_for_lists(ref_list[idx2], star_list_T[idx1])
+            weight = self.apply_detection_weights(weight, w_trim[idx1])
 
             # Derive the best-fit transformation parameters.
             if self.verbose > 1:
@@ -1407,6 +1438,7 @@ class MosaicSelfRef(object):
 
                     # Determine weights in the fit.
                     weight = self.get_weights_for_lists(ref_list[idx2], star_list_T[idx1])
+                    weight = self.apply_detection_weights(weight, w_trim[idx1])
 
                     # Redo transformation
                     if self.verbose > 1:
@@ -2016,6 +2048,83 @@ class MosaicSelfRef(object):
 
         return prefer
 
+    def setup_weight_column(self):
+        """
+        Give ref_table a per-list 'w' column when any list has weights.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        The column holds each matched detection's weight (see
+        detection_weights) and NaN where a list has no detection. A 'w' that
+        came 1D from the reference list is replaced.
+        """
+        if not self.has_detection_weights:
+            return None
+
+        tab = self.ref_table
+        if ('w' not in tab.colnames) or (np.ndim(tab['w']) != 2):
+            n_cols = tab['x'].shape[1]
+            if 'w' in tab.colnames:
+                tab.remove_column('w')
+            tab.add_column(Column(np.full((len(tab), n_cols), np.nan), name='w'))
+
+        return None
+
+    def store_detection_weights(self, star_list, ii, idx_ref, idx_lis):
+        """
+        Write matched detections' weights into ref_table's 'w' column.
+
+        Parameters
+        ----------
+        star_list : StarList
+            The list the detections come from.
+        ii : int
+            The list's column in ref_table.
+        idx_ref, idx_lis : array of int
+            Matched rows of ref_table and of star_list.
+
+        Returns
+        -------
+        None
+        """
+        if (not self.has_detection_weights) or ('w' not in self.ref_table.colnames):
+            return None
+
+        w = detection_weights(star_list)
+        self.ref_table['w'][np.asarray(idx_ref, dtype=int), ii] = w[np.asarray(idx_lis, dtype=int)]
+
+        return None
+
+    def apply_detection_weights(self, weight, w):
+        """
+        Multiply the keyword weights by the per-detection weights.
+
+        Parameters
+        ----------
+        weight : numpy array or None
+            Weights from get_weights_for_lists, or None (unweighted).
+        w : numpy array of float
+            The detections' w, in the same order.
+
+        Returns
+        -------
+        weight : numpy array or None
+            ``weight * w``; ``w`` alone when weight is None; weight unchanged
+            when no list has per-detection weights.
+        """
+        if not self.has_detection_weights:
+            return weight
+
+        w = np.asarray(w, dtype=float)
+        if weight is None:
+            return w
+
+        return np.asarray(weight, dtype=float) * w
+
     def save_ref_catalog(self):
         """
         Snapshot the reference rows and start the record of removed rows.
@@ -2405,6 +2514,7 @@ class MosaicSelfRef(object):
             self.ref_table.add_starlist(warn_missing_meta=False)
 
         copy_over_values(self.ref_table, star_list, star_list_T, ii, idx_ref, idx_lis)
+        self.store_detection_weights(star_list, ii, idx_ref, idx_lis)
         self.ref_table['used_in_trans'][idx_ref_in_trans, ii] = True
 
         ### Add the unmatched stars and grow the size of the reference table.
@@ -2458,6 +2568,7 @@ class MosaicSelfRef(object):
                 print('    Adding {0:d} new stars to the reference table.'.format(len(idx_ref_new)))
 
             copy_over_values(self.ref_table, star_list, star_list_T, ii, idx_ref_new, idx_lis_new)
+            self.store_detection_weights(star_list, ii, idx_ref_new, idx_lis_new)
 
             # Copy the single-epoch values to the aggregate (only for new stars).
             self.ref_table['x0'][idx_ref_new] = star_list_T['x'][idx_lis_new]
@@ -2938,6 +3049,7 @@ class MosaicSelfRef(object):
                 print(fmt.format(len(idx_lis), len(star_list_T), ii, dr.mean(), dr.std(), dm.mean(), dm.std()))
 
             copy_over_values(self.ref_table, self.star_lists[ii], star_list_T, ii, idx_ref, idx_lis)
+            self.store_detection_weights(self.star_lists[ii], ii, idx_ref, idx_lis)
 
             # Unpaired detections that get a row now, so the later lists can
             # match the same star to it.
@@ -3301,6 +3413,12 @@ class MosaicSelfRef(object):
                 else:
                     weight = None
 
+                # Per-detection weights, as in the fit (w == 0 detections are
+                # never used_in_trans, so they are not drawn).
+                if self.has_detection_weights and ('w' in ref_table.colnames):
+                    weight = self.apply_detection_weights(
+                        weight, np.asarray(ref_table['w'][samp_idx, jj], dtype=float))
+
                 # Recalculate transformation
                 # The bootstrap re-derives the transformation this epoch actually
                 # ended on -- self.trans_list[jj], applied just above for the
@@ -3615,17 +3733,28 @@ class MosaicToRef(MosaicSelfRef):
             An array or list of flystar.starlists.StarList objects (which are Astropy Tables).
             There should be one for each starlist and they must contain 'x', 'y', and 'm' columns.
 
-            Note that there is an optional weights column called 'w'. If this column exists
-            in any of the lists, it will be queried to determine if an individual star can be
-            used to derive the transformations between starlists. This is the most flexible way
-            to allow you to determine, as a function of time and star, which ones are good enough
-            in the transformation. Note that just because it can be used (i.e. w_in=1),
-            doesn't meant that it will be used. The mag limits and outliers still take precedence.
-            Note also that the weights that go into the transformation are
+            Each starlist may carry a per-detection weight column 'w' (finite,
+            >= 0). It decides, epoch by epoch, which detections help derive that
+            list's transformation, and how much:
 
-                star_list['w'] * ref_list['w'] * weight_from_keyword (see the weights parameter)
+            w == 0
+                The detection takes no part in the transformation: not in the
+                initial guess, the transformation match, the outlier
+                rejection, the fit or the bootstrap. It is still matched and
+                averaged into the output.
+            w > 0
+                The detection may be used, and its fit weight is
+                w * weight_from_keyword (see trans_weights).
 
-            for those stars not trimmed out by the other criteria.
+            A list without 'w' has w = 1 everywhere. A starlist's own
+            'use_in_trans' column is an alias for w in {0, 1}: False means
+            w = 0. With both columns, the weight is w where use_in_trans is
+            True and 0 where it is False. A usable detection can still be left
+            out by mag_lim or the outlier rejection. There is no reference-side
+            w: reference stars are selected by the reference table's
+            'use_in_trans', as before. When any list has 'w' or 'use_in_trans',
+            ref_table carries each matched detection's weight in a per-list
+            'w' column.
 
 
         reflist_vertex : array, optional
@@ -4315,6 +4444,9 @@ class MosaicToRef(MosaicSelfRef):
         # Snapshot the catalog rows for keep_ref_orig, and start the record
         # of removed rows.
         self.save_ref_catalog()
+
+        # Per-list detection weights, if any list has them.
+        self.setup_weight_column()
 
         ##########
         # Repeat transform + match of all the starlists several times.
@@ -6348,6 +6480,48 @@ def names_in_list(ref_table, star_lists, list_index=None):
         return _one(list_index)
 
     return np.column_stack([_one(jj) for jj in range(idx.shape[1])])
+
+
+def detection_weights(star_list):
+    """
+    Each detection's transformation weight, from the 'w' and 'use_in_trans'
+    columns of a starlist.
+
+    Parameters
+    ----------
+    star_list : StarList
+        The list. Reads 'w' (finite, >= 0) and 'use_in_trans' (bool) if
+        present.
+
+    Returns
+    -------
+    w : numpy array of float, shape = [len(star_list)]
+        'w', or 1 where the list has none, and 0 where 'use_in_trans' is
+        False.
+
+    Raises
+    ------
+    ValueError
+        If 'w' has a negative or non-finite value.
+    """
+    n_stars = len(star_list)
+
+    # The weight column, or 1 everywhere.
+    if 'w' in star_list.colnames:
+        w = np.array(np.ma.filled(np.ma.asarray(star_list['w'], dtype=float), np.nan), dtype=float)
+        if w.ndim != 1:
+            raise ValueError(f"starlist column 'w' must be 1D, got shape {w.shape}")
+        if not np.all(np.isfinite(w) & (w >= 0)):
+            raise ValueError("starlist column 'w' must be finite and >= 0")
+    else:
+        w = np.ones(n_stars, dtype=float)
+
+    # use_in_trans is an alias for w in {0, 1}.
+    if 'use_in_trans' in star_list.colnames:
+        use = np.asarray(star_list['use_in_trans'], dtype=bool)
+        w = np.where(use, w, 0.0)
+
+    return w
 
 
 def _points_in_hulls(x, y, hulls, tol=1e-9):

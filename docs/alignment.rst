@@ -646,13 +646,25 @@ without dropping them from the output. In order of increasing specificity:
     not continue to influence it.
 
 The ``'w'`` column
-    An optional per-star weight column on an input
-    :class:`~flystar.starlists.StarList`. The weight entering the
-    transformation is ``star_list['w'] * ref_list['w'] * weight_from_keyword``.
-    This is the most flexible knob, letting you decide as a function of both
-    star and epoch what is good enough to constrain the transformation. Being
-    usable (``w > 0``) is necessary but not sufficient -- magnitude limits and
-    outlier rejection still take precedence.
+    An optional per-detection weight column on an input
+    :class:`~flystar.starlists.StarList`, finite and ``>= 0``. It decides, for
+    each star and epoch, what is good enough to constrain that list's
+    transformation. A detection with ``w == 0`` takes no part in it at all: not
+    in the initial guess, the transformation match, the outlier rejection, the
+    fit or the bootstrap; it is still matched and averaged into the output.
+    For ``w > 0`` the weight entering the fit is
+    ``w * weight_from_keyword`` (see ``trans_weights``). A list without the
+    column has ``w = 1``. Being usable (``w > 0``) is necessary but not
+    sufficient -- magnitude limits and outlier rejection still take
+    precedence. There is no reference-side ``w``: on the reference side, the
+    reference table's ``use_in_trans`` decides, as below. When any list
+    carries ``w`` (or ``use_in_trans``), ``ref_table`` gets a per-list ``w``
+    column with each matched detection's weight.
+
+A starlist's ``'use_in_trans'`` column
+    An alias for ``w`` in {0, 1}: ``False`` means ``w = 0``. If a list has
+    both, the weight is ``w`` where ``use_in_trans`` is ``True`` and 0 where it
+    is ``False``. (Earlier versions ignored this column on the starlists.)
 
 ``iter_callback``
     A function called with ``(ref_table, iteration)`` at the end of every

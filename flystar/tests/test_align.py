@@ -2148,6 +2148,10 @@ def test_use_in_trans_on_input_starlist():
 
     Only 2D (per-list) columns can take a per-epoch write; 1D ones are
     aggregates or per-star flags and are left to whoever owns them.
+
+    A starlist's 'use_in_trans' is now an alias for w in {0, 1}: in the lists
+    after the reference, the moved stars are flagged False and must take no
+    part in those lists' transformations.
     """
     from flystar.align import MosaicSelfRef
     from flystar.starlists import StarList
@@ -2168,7 +2172,8 @@ def test_use_in_trans_on_input_starlist():
         sl = StarList(name=names, x=x, y=y, m=m0 + rng.normal(0, .01, n),
                       xe=np.full(n, .01), ye=np.full(n, .01), me=np.full(n, .01))
         sl['use_in_trans'] = np.ones(n, dtype=bool)
-        sl['use_in_trans'][:n_out] = False
+        if e > 0:
+            sl['use_in_trans'][:n_out] = False
         sl.meta['list_time'] = 2020.0 + e
         lists.append(sl)
 
@@ -2185,6 +2190,17 @@ def test_use_in_trans_on_input_starlist():
     # other 1D aggregates shared by name are likewise left alone, not written
     # per-epoch -- x0 must remain 1D
     assert np.ndim(tab['x0']) == 1
+
+    # The flagged detections (rows 0 to n_out - 1 of lists 1 and 2), on
+    # whichever rows they landed, are never used in their lists'
+    # transformations, and their weight in the per-list 'w' column is 0.
+    for e in range(1, n_ep):
+        flagged = (tab['idx_in_list'][:, e] >= 0) & (tab['idx_in_list'][:, e] < n_out)
+        assert np.count_nonzero(flagged) == n_out
+        assert not np.any(tab['used_in_trans'][flagged, e])
+        np.testing.assert_array_equal(tab['w'][flagged, e], 0.0)
+
+    return None
 
 
 def test_iter_callback_indices_are_distinct():
@@ -3614,5 +3630,167 @@ def test_unpaired_detection_options_reject_bad_values():
     for key in ('ambiguous', 'final_unmatched', 'final_ambiguous'):
         with pytest.raises(ValueError, match=key):
             align.MosaicSelfRef(lists, dr_tol=[0.1], **{key: 'keep'})
+
+    return None
+
+
+def _weighted_catalog_case(seed=3, n=25):
+    """
+    A fixed catalog and three lists it maps into by a known affine transform.
+
+    Parameters
+    ----------
+    seed : int, optional
+        Random seed.
+    n : int, optional
+        Number of stars.
+
+    Returns
+    -------
+    ref : StarList
+        The catalog (no motion).
+    lists : list of StarList
+        Three lists: the catalog shifted, scaled and rotated a little, plus
+        0.01 of noise per coordinate.
+    """
+    rng = np.random.default_rng(seed)
+    x = rng.uniform(0, 100, n)
+    y = rng.uniform(0, 100, n)
+    m = rng.uniform(13, 18, n)
+    names = np.array([f's{i:02d}' for i in range(n)])
+
+    ref = starlists.StarList(name=names, x=x, y=y, m=m, xe=np.full(n, 0.01),
+                             ye=np.full(n, 0.01), me=np.full(n, 0.01))
+
+    lists = []
+    for ee in range(3):
+        # x_list = a0 + a1 x + a2 y, y_list = b0 + b1 x + b2 y.
+        xl = 1.0 + ee + 1.001 * x + 0.002 * y + rng.normal(0, 0.01, n)
+        yl = -2.0 - 0.002 * x + 0.999 * y + rng.normal(0, 0.01, n)
+        sl = starlists.StarList(name=names, x=xl, y=yl, m=m,
+                                xe=np.full(n, 0.01), ye=np.full(n, 0.01),
+                                me=np.full(n, 0.01))
+        sl.meta['list_time'] = 2020.0 + ee
+        lists.append(sl)
+
+    return ref, lists
+
+
+def _fit_weighted(ref, lists, iters=1):
+    """
+    MosaicToRef with the catalog held, no outlier rejection, and fixed
+    stars.
+
+    Parameters
+    ----------
+    ref : StarList
+        The catalog.
+    lists : list of StarList
+        The lists.
+    iters : int, optional
+        Number of iterations, by default 1.
+
+    Returns
+    -------
+    mosaic : MosaicToRef
+        The fitted mosaic.
+    """
+    mosaic = align.MosaicToRef(
+        ref, [sl.copy() for sl in lists], dr_tol=[0.2] * iters, dm_tol=None,
+        outlier_tol=[None] * iters, trans_class=transforms.PolyTransform,
+        trans_args={'order': 1}, init_guess_mode='name', mag_trans=False,
+        motion_models=['Fixed'], update_ref_orig=False, verbose=False,
+    )
+    mosaic.fit()
+
+    return mosaic
+
+
+def test_zero_weight_detections_take_no_part_in_the_transformation():
+    """
+    A detection with w = 0 in one list is never used_in_trans there, and
+    moving it does not change that list's transformation.
+    """
+    ref, lists = _weighted_catalog_case()
+
+    # Star s03 has w = 0 in list 1 only.
+    for ee, sl in enumerate(lists):
+        sl['w'] = np.ones(len(sl))
+        if ee == 1:
+            sl['w'][3] = 0.0
+
+    mosaic = _fit_weighted(ref, lists, iters=2)
+    tab = mosaic.ref_table
+    row = _row(tab, 's03')
+    np.testing.assert_array_equal(tab['used_in_trans'][row], [True, False, True])
+    np.testing.assert_array_equal(tab['w'][row], [1.0, 0.0, 1.0])
+
+    # Move the zero-weight detection; list 1's transformation is unchanged.
+    moved = [sl.copy() for sl in lists]
+    moved[1]['x'][3] += 0.1
+    mosaic_moved = _fit_weighted(ref, moved, iters=2)
+    for name in ('px', 'py'):
+        np.testing.assert_array_equal(
+            getattr(mosaic_moved.trans_list[1], name).parameters,
+            getattr(mosaic.trans_list[1], name).parameters)
+
+    # As a control, moving it with w = 1 does change the transformation.
+    for sl in moved:
+        sl['w'] = np.ones(len(sl))
+    mosaic_w1 = _fit_weighted(ref, moved, iters=2)
+    assert not np.array_equal(mosaic_w1.trans_list[1].px.parameters,
+                              mosaic.trans_list[1].px.parameters)
+
+    return None
+
+
+def test_detection_weights_enter_the_fit():
+    """
+    Non-uniform w gives the transformation derive_transform gives with the
+    same weights.
+    """
+    ref, lists = _weighted_catalog_case()
+    rng = np.random.default_rng(8)
+    for sl in lists:
+        sl['w'] = rng.uniform(0.2, 3.0, len(sl))
+
+    mosaic = _fit_weighted(ref, lists)
+
+    # Every star matches its catalog counterpart by name, row for row.
+    for ii, sl in enumerate(lists):
+        expected = transforms.PolyTransform.derive_transform(
+            sl['x'], sl['y'], ref['x'], ref['y'], order=1,
+            weights=np.asarray(sl['w']))
+        np.testing.assert_allclose(mosaic.trans_list[ii].px.parameters,
+                                   expected.px.parameters, rtol=1e-9, atol=1e-9)
+        np.testing.assert_allclose(mosaic.trans_list[ii].py.parameters,
+                                   expected.py.parameters, rtol=1e-9, atol=1e-9)
+
+    # Unweighted, the transformation differs.
+    unweighted = transforms.PolyTransform.derive_transform(
+        lists[0]['x'], lists[0]['y'], ref['x'], ref['y'], order=1)
+    assert not np.allclose(mosaic.trans_list[0].px.parameters,
+                           unweighted.px.parameters, rtol=1e-9, atol=1e-9)
+
+    return None
+
+
+def test_use_in_trans_and_w_combine():
+    """detection_weights: w where use_in_trans is True, 0 where False."""
+    sl = starlists.StarList(name=['a', 'b', 'c'], x=[1.0, 2.0, 3.0],
+                            y=[1.0, 2.0, 3.0], m=[15.0, 15.0, 15.0])
+    np.testing.assert_array_equal(align.detection_weights(sl), [1.0, 1.0, 1.0])
+
+    sl['w'] = [0.5, 2.0, 0.0]
+    np.testing.assert_array_equal(align.detection_weights(sl), [0.5, 2.0, 0.0])
+
+    sl['use_in_trans'] = [True, False, True]
+    np.testing.assert_array_equal(align.detection_weights(sl), [0.5, 0.0, 0.0])
+
+    # Negative or non-finite weights are refused.
+    for bad in (-1.0, np.nan):
+        sl['w'] = [0.5, bad, 1.0]
+        with pytest.raises(ValueError, match="'w'"):
+            align.detection_weights(sl)
 
     return None
