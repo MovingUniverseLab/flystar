@@ -115,6 +115,16 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   points the last choice caps the model. ``calc_bootstrap_errors`` reuses the
   final choice. ``MotionModel.required_epochs`` takes the ``min_epochs`` dict.
   The defaults reproduce earlier output.
+- The iterations now carry only the starlist columns the alignment uses
+  (``name``, ``x``, ``y``, ``m``, their errors, ``t``, ``w``,
+  ``use_in_trans``, ``n_detect`` and the motion-model columns). The
+  reference list's other columns are added to ``ref_table`` at the end of
+  ``fit()``, filled per list through ``idx_in_list``, with the same values
+  and placeholders as before, but after the other columns. An
+  ``iter_callback`` no longer sees them during the iterations, only in its
+  last call. The new option ``keep_columns`` (``None``, a list of names, or
+  ``'all'``) adds columns to the working set or carries every column as
+  before.
 
 Bug fixes
 ---------

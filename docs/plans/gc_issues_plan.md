@@ -431,7 +431,16 @@ Extra columns are never transformed, so the output should be identical to the cu
 
 **Decided.** On by default. The identical-output test is required before this ships. One behavior does change: an `iter_callback` no longer sees the extra columns during the iterations. Say so in the docstring and in `CHANGES.rst`.
 
-**Open decision.** Whether callers can add to the list of working columns (for example a column their `iter_callback` reads). Recommended: yes, with a `keep_columns` argument. With trimming on by default, that is the way to restore the old callback behavior.
+**Results (2026-12-18, laptop, one run each, synthetic `MosaicSelfRef`, 35 lists, 20 extra float columns, `--no-profile`).** Identical output tables in both modes (also checked by the tests).
+
+| Stars per list | `keep_columns='all'` | default (trimmed) |
+|---|---|---|
+| 10⁴ | 10.4 s, 1.51 GB peak | 9.1 s, 1.35 GB peak |
+| 10⁵ | 80.2 s, 7.66 GB peak | 62.5 s, 5.88 GB peak |
+
+With no extra columns the two modes run the same code (the lists are used as they are), and repeated runs vary by about ±15% in peak memory (1.04–1.46 GB at 10⁴), so single-run differences smaller than that are noise. The final performance tests repeat each run three times.
+
+**Decided.** Callers can add working columns with `keep_columns` (a list of names); `keep_columns='all'` carries every column, as before. The final `iter_callback` call (after the final pass) sees the extra columns.
 
 ---
 
@@ -449,6 +458,7 @@ Extra columns are never transformed, so the output should be identical to the cu
 | 9 | In `MosaicToRef` output, reference rows carry catalog motion models only with `update_ref_orig=False`, or when frozen (`update_ref_motion=False`, kept in every mode). Otherwise the output model comes from the fit. |
 | 4 | A one-detection `ref_orig` row doesn't keep catalog motion unless `update_ref_orig=False` (follows from 9). |
 | 8 | Carrying only the alignment columns is on by default. |
+| 8 | `keep_columns`: `None` (default), a list of extra working columns, or `'all'` to carry every column. |
 | 4 | `keep_ref_orig` is `False`, `'footprint'` or `True`; the default is `'footprint'` for `MosaicToRef` and `False` for `MosaicSelfRef`. |
 | 2 | `model_selection_at` defaults to `'iteration'` (about +2% runtime). |
 | PR #36, 2 | The per-run `min_epochs` argument is added with item 2, not in PR #36. |
@@ -458,9 +468,7 @@ Extra columns are never transformed, so the output should be identical to the cu
 
 ## Decisions needed
 
-| # | Decision | Recommendation |
-|---|---|---|
-| 8 | Caller-added working columns | `keep_columns` argument |
+None open.
 
 ---
 

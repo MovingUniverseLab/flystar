@@ -3963,3 +3963,201 @@ def test_selection_options_reject_bad_values():
             align.MosaicSelfRef(lists, dr_tol=[0.05], **kwargs)
 
     return None
+
+
+def _lists_with_extra_columns(n_lists=4, seed=3):
+    """
+    Lists with extra columns of several types, some in only some lists.
+
+    Parameters
+    ----------
+    n_lists : int, optional
+        Number of yearly lists, by default 4.
+    seed : int, optional
+        Random seed, by default 3.
+
+    Returns
+    -------
+    lists : list of StarList
+        Each list has 40 shuffled stars, a few dropped, two of them new to
+        that list. Every list has 'flux' (float), 'flux_err' (float),
+        'nimg' (int), 'flag' (bool) and 'filt' (string); even-numbered
+        lists also have 'sharp' (masked float); list 1 alone has 'snr'.
+    """
+    rng = np.random.default_rng(seed)
+    n = 40
+    x0 = rng.uniform(20, 180, n)
+    y0 = rng.uniform(20, 180, n)
+    m0 = rng.uniform(13, 18, n)
+
+    lists = []
+    for ee in range(n_lists):
+        # A shuffled subset of the stars, plus two seen only here.
+        keep = rng.permutation(n)[:n - 3]
+        names = np.array([f'irs_{i:02d}' for i in keep] + [f'new{ee}_a', f'new{ee}_b'])
+        x = np.concatenate([x0[keep], rng.uniform(20, 180, 2)])
+        y = np.concatenate([y0[keep], rng.uniform(20, 180, 2)])
+        m = np.concatenate([m0[keep], [16.0, 17.0]])
+        n_here = len(x)
+
+        sl = starlists.StarList(name=names, x=x + rng.normal(0, 0.002, n_here),
+                                y=y + rng.normal(0, 0.002, n_here), m=m,
+                                xe=np.full(n_here, 0.002), ye=np.full(n_here, 0.002),
+                                me=np.full(n_here, 0.01))
+
+        # Extra columns of several types.
+        sl['flux'] = 10**(-0.4 * (m - 25.0))
+        sl['flux_err'] = 0.01 * sl['flux']
+        sl['nimg'] = rng.integers(1, 9, n_here)
+        sl['flag'] = rng.random(n_here) > 0.5
+        sl['filt'] = np.array([f'F{ee}{i % 3}' for i in range(n_here)])
+        if ee % 2 == 0:
+            sharp = np.ma.masked_array(rng.normal(0, 0.1, n_here),
+                                       mask=rng.random(n_here) > 0.7)
+            sl['sharp'] = sharp
+        if ee == 1:
+            sl['snr'] = rng.uniform(5, 50, n_here)
+        sl.meta['list_time'] = 2010.0 + ee
+        lists.append(sl)
+
+    return lists
+
+
+def _assert_same_table(tab_a, tab_b):
+    """
+    Assert two ref_tables hold the same columns and values, in any order.
+
+    Parameters
+    ----------
+    tab_a, tab_b : StarTable
+        The tables to compare.
+
+    Returns
+    -------
+    None
+    """
+    assert sorted(tab_a.colnames) == sorted(tab_b.colnames)
+    assert len(tab_a) == len(tab_b)
+
+    for col_name in tab_a.colnames:
+        a, b = tab_a[col_name], tab_b[col_name]
+        assert a.dtype == b.dtype, col_name
+
+        # Same mask, then the same unmasked values.
+        mask_a = np.ma.getmaskarray(a)
+        mask_b = np.ma.getmaskarray(b)
+        assert np.array_equal(mask_a, mask_b), col_name
+        vals_a = np.asarray(np.ma.getdata(a))[~mask_a]
+        vals_b = np.asarray(np.ma.getdata(b))[~mask_b]
+        if vals_a.dtype.kind in 'fc':
+            assert np.array_equal(vals_a, vals_b, equal_nan=True), col_name
+        else:
+            assert np.array_equal(vals_a, vals_b), col_name
+
+    return None
+
+
+@pytest.mark.parametrize('ref_index', [0, 1, 2])
+@pytest.mark.parametrize('final_new_rows', [False, True])
+def test_trimmed_columns_give_the_same_output_selfref(ref_index, final_new_rows):
+    """MosaicSelfRef: carrying only the alignment columns changes nothing."""
+    final = 'new_row' if final_new_rows else 'drop'
+    tabs = {}
+    for keep in ['all', None]:
+        msc = align.MosaicSelfRef(_lists_with_extra_columns(), dr_tol=[0.05, 0.05],
+                                  ref_index=ref_index, dm_tol=None,
+                                  outlier_tol=[None, None],
+                                  motion_models=['Fixed', 'Linear'],
+                                  init_guess_mode='name', final_unmatched=final,
+                                  final_ambiguous=final, keep_columns=keep, verbose=0)
+        msc.fit()
+        tabs[keep] = msc.ref_table
+
+        # The full lists are back on the object after the fit.
+        assert 'flux' in msc.star_lists[0].colnames
+
+    # The reference list's extras are there, with every list filled.
+    ref_cols = _lists_with_extra_columns()[ref_index].colnames
+    for col_name in ['flux', 'flux_err', 'nimg', 'flag', 'filt']:
+        assert tabs[None][col_name].shape[1] == 4
+    assert ('sharp' in tabs[None].colnames) == ('sharp' in ref_cols)
+    assert ('snr' in tabs[None].colnames) == ('snr' in ref_cols)
+
+    _assert_same_table(tabs['all'], tabs[None])
+
+    return None
+
+
+def test_trimmed_columns_give_the_same_output_toref():
+    """MosaicToRef: same output, with a catalog that has its own extras."""
+    lists = _lists_with_extra_columns()
+
+    # A catalog from list 0, with a column the lists share and one they lack.
+    ref = Table(lists[0], copy=True)
+    ref.remove_columns(['sharp'])
+    ref['source_id'] = np.arange(len(ref), dtype=np.int64)
+    ref['t'] = np.full(len(ref), 2010.0)
+
+    tabs = {}
+    for keep in ['all', None]:
+        msc = align.MosaicToRef(ref, _lists_with_extra_columns(), dr_tol=[0.05, 0.05],
+                                dm_tol=None, outlier_tol=[None, None],
+                                motion_models=['Fixed', 'Linear'],
+                                init_guess_mode='name', update_ref_orig=True,
+                                keep_columns=keep, verbose=0)
+        msc.fit()
+        tabs[keep] = msc.ref_table
+        assert 'source_id' in msc.ref_list.colnames
+
+    assert 'source_id' in tabs[None].colnames
+    _assert_same_table(tabs['all'], tabs[None])
+
+    return None
+
+
+def test_keep_columns_reach_the_callback():
+    """A callback sees extras only if keep_columns names them (or 'all')."""
+    seen = {}
+    def callback(tab, nn):
+        seen.setdefault(nn, set()).update(tab.colnames)
+        return None
+
+    for keep, expect in [(None, False), (['flux'], True), ('all', True)]:
+        seen.clear()
+        msc = align.MosaicSelfRef(_lists_with_extra_columns(), dr_tol=[0.05],
+                                  dm_tol=None, outlier_tol=[None], init_guess_mode='name',
+                                  keep_columns=keep, iter_callback=callback, verbose=0)
+        msc.fit()
+
+        # During the iterations, as asked; after the final pass, always.
+        assert ('flux' in seen[0]) == expect
+        assert 'flux' in seen[1]
+        assert ('nimg' in seen[0]) == (keep == 'all')
+
+    return None
+
+
+def test_keep_columns_restores_lists_when_fit_fails(monkeypatch):
+    """A fit that raises leaves the full lists on the object."""
+    msc = align.MosaicSelfRef(_lists_with_extra_columns(), dr_tol=[0.05], dm_tol=None,
+                              outlier_tol=[None], init_guess_mode='name', verbose=0)
+
+    def boom(*args, **kwargs):
+        raise RuntimeError('boom')
+    monkeypatch.setattr(msc, 'match_lists', boom)
+
+    with pytest.raises(RuntimeError):
+        msc.fit()
+    assert 'flux' in msc.star_lists[0].colnames
+    assert msc._full_columns is None
+
+    return None
+
+
+def test_keep_columns_rejects_bad_values():
+    """keep_columns must be None, 'all' or column names."""
+    with pytest.raises(ValueError):
+        align.MosaicSelfRef(_lists_with_extra_columns(), dr_tol=[0.05],
+                            keep_columns=[1, 2])
+
+    return None

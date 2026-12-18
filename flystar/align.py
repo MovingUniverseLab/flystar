@@ -5,6 +5,7 @@ import copy
 import pickle
 import warnings
 import datetime
+import functools
 import numpy as np
 import re
 import matplotlib.pyplot as plt
@@ -15,6 +16,108 @@ from flystar import startables
 from flystar.startables import StarTable
 from astropy.table import Table, Column, vstack
 from astropy.utils.exceptions import AstropyUserWarning
+
+
+# Columns the alignment reads or writes, besides the motion-model parameters
+# (and names ending in '_orig' or starting with 'bic_').
+ALIGNMENT_COLUMNS = ('name', 'x', 'y', 'm', 'xe', 'ye', 'me', 't', 'w', 'use_in_trans',
+                     'n_detect', 'n_detect_list', 'detect', 'n_params', 'm0', 'm0_err',
+                     'motion_model_input', 'motion_model_used', 'motion_model_selected',
+                     'motion_model_from_ref', 'update_ref_motion', 'used_in_trans',
+                     'idx_in_list', 'name_key', 'ref_orig', 'from_ambiguous', 'chi2_x',
+                     'chi2_y')
+
+
+def alignment_columns(colnames, keep_columns=None):
+    """
+    Split column names into those the alignment carries and the rest.
+
+    Parameters
+    ----------
+    colnames : list of str
+        Column names, in table order.
+    keep_columns : list of str or None, optional
+        Extra names to carry. By default None.
+
+    Returns
+    -------
+    working : list of str
+        The names the alignment carries, in table order: ALIGNMENT_COLUMNS,
+        every motion-model parameter (with errors and fixed values), names
+        ending in ``_orig`` or starting with ``bic_``, and keep_columns.
+    extra : list of str
+        The other names, in table order.
+    """
+    # Every name FlyStar reads or writes.
+    known = set(ALIGNMENT_COLUMNS)
+    known |= set(motion_model.all_motion_model_param_names(with_errors=True,
+                                                           with_fixed=True))
+    if keep_columns:
+        known |= set(keep_columns)
+
+    working = [name for name in colnames
+               if (name in known) or name.endswith('_orig') or name.startswith('bic_')]
+    extra = [name for name in colnames if name not in working]
+
+    return working, extra
+
+
+def trim_to_alignment_columns(star_list, keep_columns=None):
+    """
+    A copy of a starlist with only the columns the alignment carries.
+
+    Parameters
+    ----------
+    star_list : StarList
+        The list to trim. Not modified.
+    keep_columns : list of str or None, optional
+        Extra names to carry. By default None.
+
+    Returns
+    -------
+    StarList
+        ``star_list`` itself if it has nothing to drop; otherwise a new
+        table sharing the kept columns' data, with the same meta.
+    """
+    _, extra = alignment_columns(star_list.colnames, keep_columns)
+    if len(extra) == 0:
+        return star_list
+
+    # A new table over the same column data, minus the extras.
+    trimmed = star_list.__class__(star_list, copy=False)
+    trimmed.remove_columns(extra)
+
+    return trimmed
+
+
+def _carry_alignment_columns(fit_method):
+    """
+    Run a fit() on starlists trimmed to the alignment columns.
+
+    Parameters
+    ----------
+    fit_method : function
+        MosaicSelfRef.fit or MosaicToRef.fit. It must call
+        ``self.restore_columns(add_to_ref_table=True)`` once the final
+        pass is done.
+
+    Returns
+    -------
+    function
+        The wrapped fit: it trims the lists before the fit and, if the
+        fit raises, puts the full lists back.
+    """
+    @functools.wraps(fit_method)
+    def wrapper(self, *args, **kwargs):
+        self.trim_columns()
+        try:
+            out = fit_method(self, *args, **kwargs)
+        finally:
+            # A no-op after a fit that restored the columns itself.
+            self.restore_columns()
+        return out
+
+    return wrapper
 
 
 class MosaicSelfRef(object):
@@ -149,6 +252,7 @@ class MosaicSelfRef(object):
             # Advanced options
             inherit_n_detect=True,
             keep_ref_orig=False,
+            keep_columns=None,
             iter_callback=None,
             save_path=None,
             save_plot=True,
@@ -480,6 +584,20 @@ class MosaicSelfRef(object):
             ``ref_orig`` flags), and ``ref_table.meta`` holds the counts in
             'n_removed_rows', 'n_removed_ref_orig' and 'n_kept_ref_orig',
             one value per cleanup.
+        keep_columns : None, 'all' or list of str, optional
+            Which starlist columns the iterations carry. By default (None),
+            only the columns the alignment uses: name, x, y, m, xe, ye, me,
+            t, w, use_in_trans, n_detect, the motion-model columns and the
+            columns FlyStar writes itself. The reference list's other
+            columns are added to ref_table at the end of fit(), per list,
+            filled through 'idx_in_list': the values and the placeholders
+            for undetected stars are the same as when they are carried, but
+            the columns come after the others, and an iter_callback sees
+            them only in its last call (after the final pass). Leaving them
+            out saves memory and time when the lists have many columns. A
+            list of names adds those columns to the working set, for example
+            columns an iter_callback reads. 'all' carries every column
+            through the iterations, as before.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final
@@ -721,6 +839,17 @@ class MosaicSelfRef(object):
                              f"got {keep_ref_orig!r}")
         self.keep_ref_orig = keep_ref_orig
 
+        # Which starlist columns the iterations carry.
+        if isinstance(keep_columns, str) and (keep_columns != 'all'):
+            keep_columns = [keep_columns]
+        if (keep_columns is not None) and (keep_columns != 'all'):
+            keep_columns = list(keep_columns)
+            if not all(isinstance(name, str) for name in keep_columns):
+                raise ValueError("keep_columns must be None, 'all' or a list of "
+                                 f"column names, got {keep_columns!r}")
+        self.keep_columns = keep_columns
+        self._full_columns = None
+
         ##########
         # Error checking for parameters.
         ##########
@@ -878,6 +1007,7 @@ class MosaicSelfRef(object):
         return
 
 
+    @_carry_alignment_columns
     def fit(self, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
         """
         Using the current parameter settings, match and transform all the lists
@@ -961,6 +1091,7 @@ class MosaicSelfRef(object):
             'model_selection': self.model_selection,
             'model_selection_at': self.model_selection_at,
             'keep_ref_orig': self.keep_ref_orig,
+            'keep_columns': self.keep_columns,
             'ambiguous': self.ambiguous,
             'final_unmatched': self.final_unmatched,
             'final_ambiguous': self.final_ambiguous,
@@ -1076,6 +1207,9 @@ class MosaicSelfRef(object):
 
         # Flag the rows whose motion model is the input catalog's.
         self.set_motion_model_from_ref()
+
+        # Add back the columns the iterations did not carry.
+        self.restore_columns(add_to_ref_table=True)
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the
@@ -2124,6 +2258,113 @@ class MosaicSelfRef(object):
         prefer = np.asarray(self.ref_table['ref_orig'], dtype=bool)
 
         return prefer
+
+    def trim_columns(self):
+        """
+        Swap in copies of the starlists that carry only the alignment columns.
+
+        Returns
+        -------
+        None
+            ``self.star_lists`` (and ``self.ref_list`` in
+            :class:`MosaicToRef`) are replaced by trimmed copies that share
+            the column data; the full tables are kept in
+            ``self._full_columns`` until :meth:`restore_columns`.
+
+        Notes
+        -----
+        The extra columns written to ``ref_table`` at the end are those of
+        the reference list (``star_lists[ref_index]``, or the reference
+        catalog of :class:`MosaicToRef`), because those are the columns
+        ``ref_table`` is built from when every column is carried.
+        """
+        self._full_columns = None
+        if getattr(self, 'keep_columns', None) == 'all':
+            return None
+
+        # The table ref_table is built from.
+        full_ref_list = getattr(self, 'ref_list', None)
+        if full_ref_list is None:
+            ref_source = self.star_lists[self.ref_index]
+        else:
+            ref_source = full_ref_list
+        _, extra = alignment_columns(ref_source.colnames, self.keep_columns)
+
+        # Trim every list; a list with nothing to drop is used as is.
+        trimmed = [trim_to_alignment_columns(sl, self.keep_columns)
+                   for sl in self.star_lists]
+        if all(t is sl for t, sl in zip(trimmed, self.star_lists)):
+            if (full_ref_list is None) or (len(extra) == 0):
+                return None
+
+        self._full_columns = {'star_lists': self.star_lists, 'ref_list': full_ref_list,
+                              'ref_source': ref_source, 'extra': extra}
+        self.star_lists = trimmed
+        if full_ref_list is not None:
+            self.ref_list = trim_to_alignment_columns(full_ref_list, self.keep_columns)
+
+        return None
+
+    def restore_columns(self, add_to_ref_table=False):
+        """
+        Put the full starlists back, optionally adding the extra columns.
+
+        Parameters
+        ----------
+        add_to_ref_table : bool, optional
+            If True, add each extra column of the reference list to
+            ``ref_table`` as a per-list (2D) column: list jj's value for
+            the star in row ii is ``star_lists[jj][col][idx_in_list[ii, jj]]``,
+            and undetected entries (or lists without the column) get the
+            placeholder ``StarTable._set_invalid_list_values`` uses. A
+            column ``ref_table`` already has is left alone. By default
+            False (only restore the lists, as after a failed fit).
+
+        Returns
+        -------
+        None
+        """
+        full = self._full_columns
+        if full is None:
+            return None
+
+        # The full tables go back first, so a failure below leaves them.
+        self.star_lists = full['star_lists']
+        if full['ref_list'] is not None:
+            self.ref_list = full['ref_list']
+        self._full_columns = None
+        if not add_to_ref_table:
+            return None
+
+        # Row of each star in each list; -1 where it was not detected.
+        # Shape: [N_rows, N_lists]
+        idx = np.asarray(self.ref_table['idx_in_list'])
+        n_rows, n_lists = idx.shape
+
+        for col_name in full['extra']:
+            # Columns the run wrote itself (an aggregate of the same name)
+            # replaced the carried column; keep them.
+            if col_name in self.ref_table.colnames:
+                continue
+
+            # Same dtype as the column ref_table would have built from the
+            # reference list. Like that column, it is not masked.
+            data = full['ref_source'][col_name].data
+            shape = (n_rows, n_lists) + data.shape[1:]
+            self.ref_table[col_name] = np.empty(shape, dtype=data.dtype)
+
+            # Placeholders everywhere, then each list's detections (the
+            # values under any mask, as when the column is carried).
+            for jj in range(n_lists):
+                self.ref_table._set_invalid_list_values(col_name, jj)
+                star_list = self.star_lists[jj]
+                if col_name not in star_list.colnames:
+                    continue
+                det = idx[:, jj] >= 0
+                values = np.ma.getdata(star_list[col_name])
+                self.ref_table[col_name][det, jj] = values[idx[det, jj]]
+
+        return None
 
     def setup_weight_column(self):
         """
@@ -3827,6 +4068,7 @@ class MosaicToRef(MosaicSelfRef):
         model_selection_at='iteration',
         # Advanced options
         inherit_n_detect=True,
+        keep_columns=None,
         iter_callback=None,
         save_path=None,
         save_plot=True,
@@ -4234,6 +4476,20 @@ class MosaicToRef(MosaicSelfRef):
             Starlists without their own 'n_detect' still contribute 1 per
             detection, same as when this is False. By default True.
 
+        keep_columns : None, 'all' or list of str, optional
+            Which starlist columns the iterations carry. By default (None),
+            only the columns the alignment uses: name, x, y, m, xe, ye, me,
+            t, w, use_in_trans, n_detect, the motion-model columns and the
+            columns FlyStar writes itself. The reference list's other
+            columns are added to ref_table at the end of fit(), per list,
+            filled through 'idx_in_list': the values and the placeholders
+            for undetected stars are the same as when they are carried, but
+            the columns come after the others, and an iter_callback sees
+            them only in its last call (after the final pass). Leaving them
+            out saves memory and time when the lists have many columns. A
+            list of names adds those columns to the working set, for example
+            columns an iter_callback reads. 'all' carries every column
+            through the iterations, as before.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final
@@ -4378,6 +4634,7 @@ class MosaicToRef(MosaicSelfRef):
             # Advanced options
             inherit_n_detect=inherit_n_detect,
             keep_ref_orig=keep_ref_orig,
+            keep_columns=keep_columns,
             iter_callback=iter_callback,
             save_path=save_path,
             save_plot=save_plot,
@@ -4491,6 +4748,7 @@ class MosaicToRef(MosaicSelfRef):
 
         self.ref_mag_lim = [resolve(lim) for lim in schedule]
 
+    @_carry_alignment_columns
     def fit(self, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
         """
         Using the current parameter settings, match and transform all the lists
@@ -4568,6 +4826,7 @@ class MosaicToRef(MosaicSelfRef):
             'model_selection': self.model_selection,
             'model_selection_at': self.model_selection_at,
             'keep_ref_orig': self.keep_ref_orig,
+            'keep_columns': self.keep_columns,
             'ambiguous': self.ambiguous,
             'final_unmatched': self.final_unmatched,
             'final_ambiguous': self.final_ambiguous,
@@ -4686,6 +4945,9 @@ class MosaicToRef(MosaicSelfRef):
 
         # Flag the rows whose motion model is the input catalog's.
         self.set_motion_model_from_ref()
+
+        # Add back the columns the iterations did not carry.
+        self.restore_columns(add_to_ref_table=True)
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the

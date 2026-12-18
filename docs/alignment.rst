@@ -270,7 +270,8 @@ Which stars drive the fit
      - Called with ``(ref_table, iteration)`` after every iteration, and once
        more with the number of iterations. Set ``use_in_trans = False`` on a
        row to drop that star from later transformations while keeping it in
-       the output.
+       the output. During the iterations the table has only the alignment
+       columns; see ``keep_columns``.
    * - ``ref_index``
      - ``0``
      - :class:`~flystar.align.MosaicSelfRef` only. Which list seeds the frame on
@@ -542,6 +543,12 @@ Output and bookkeeping
      - If an input list carries its own ``n_detect`` (because it is itself the
        output of an earlier align), add that instead of counting 1, so
        ``n_detect`` totals raw detections.
+   * - ``keep_columns``
+     - ``None``
+     - Which starlist columns the iterations carry. ``None``: only the
+       columns the alignment uses; the reference list's other columns are
+       added to ``ref_table`` at the end. A list of names: those as well.
+       ``'all'``: every column, as before. See :ref:`extra-columns`.
    * - ``verbose``
      - ``True``
      - ``0``-``9``, or ``False``/``True`` for least/most.
@@ -564,6 +571,23 @@ the final re-match. ``self.dropped_detections`` lists the detections the final
 re-match left out, and ``self.removed_rows`` the rows removed for having no
 detections; ``ref_table.meta`` carries the counts of both (see
 :ref:`unpaired-detections` and ``keep_ref_orig``).
+
+.. _extra-columns:
+
+Columns the alignment does not use (fluxes, quality flags, catalog ids) are
+not carried through the iterations. The alignment uses ``name``, ``x``, ``y``,
+``m``, ``xe``, ``ye``, ``me``, ``t``, ``w``, ``use_in_trans``, ``n_detect``,
+the motion-model columns and the columns FlyStar writes itself; the rest of
+the reference list's columns (``star_lists[ref_index]``, or the
+:class:`~flystar.align.MosaicToRef` catalog) are added to ``ref_table`` at the
+end of ``fit()``, one column per list, read from each list through
+``idx_in_list``. The values, and the placeholders where a star was not
+detected or a list lacks the column, are the same as when the columns are
+carried; only the column order differs (these columns come last), and as
+before a column that only some non-reference lists have does not appear. An
+``iter_callback`` sees these columns only in its last call. Name the columns
+it needs in ``keep_columns``, or pass ``keep_columns='all'`` to carry
+everything as earlier versions did.
 
 ``self.trans_list`` holds the derived :class:`~flystar.transforms.Transform2D`
 objects, one per input list. If ``calc_trans_inverse=True`` was set,
@@ -734,6 +758,9 @@ A starlist's ``'use_in_trans'`` column
     that final call can be told apart from the end of the last iteration. The table handed in is the live
     ``ref_table``, so setting ``use_in_trans = False`` on a row excludes that
     star from subsequent transformations while keeping it in the output.
+    During the iterations that table has only the alignment columns; a
+    callback that reads another starlist column needs it in ``keep_columns``
+    (see :ref:`extra-columns`).
 
 .. code-block:: python
 

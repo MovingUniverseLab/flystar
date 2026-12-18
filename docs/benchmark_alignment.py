@@ -14,6 +14,11 @@ peak memory belongs to that run alone:
         --mode toref --ref-area 4 --keep-ref-rows all
     python docs/benchmark_alignment.py run gaia_example out.jsonl
     python docs/benchmark_alignment.py run pickle out.jsonl --pickle f146.pkl
+    python docs/benchmark_alignment.py run synthetic out.jsonl \\
+        --n-extra 20 --opt keep_columns="'all'" --opt model_selection="'bic'"
+
+``--opt KEY=VALUE`` passes any constructor argument (VALUE is read as a Python
+literal, else as a string), on top of the data set's own arguments.
 
 ``estimate`` uses a reference table saved by ``run --save-table``. It times one
 count-rule motion-model fit against one fit per candidate model (the cost of
@@ -36,6 +41,7 @@ Data sets:
   such as the Roman F146 stack and the GC AO v1 run.
 """
 import argparse
+import ast
 import contextlib
 import cProfile
 import json
@@ -241,6 +247,34 @@ def load_gaia_example():
     return lists, ref
 
 
+def parse_opts(items):
+    """
+    Parse ``--opt KEY=VALUE`` items into constructor arguments.
+
+    Parameters
+    ----------
+    items : list of str
+        The ``KEY=VALUE`` strings.
+
+    Returns
+    -------
+    dict
+        KEY -> VALUE, with VALUE read as a Python literal if it is one, else
+        kept as a string.
+    """
+    opts = {}
+    for item in items:
+        key, _, text = item.partition('=')
+
+        # A literal if possible ('all' needs its quotes), else the text.
+        try:
+            opts[key] = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            opts[key] = text
+
+    return opts
+
+
 def build_aligner(args):
     """
     Build the aligner for the chosen data set and configuration.
@@ -267,6 +301,13 @@ def build_aligner(args):
                   motion_models=['Fixed', 'Linear'], init_guess_mode='name',
                   verbose=0)
 
+        # Per-detection transformation weights, if asked.
+        if args.with_w:
+            rng_w = np.random.default_rng(args.seed + 1)
+            for sl in lists:
+                sl['w'] = rng_w.uniform(0.5, 1.5, len(sl))
+        kw.update(args.opts)
+
         # MosaicToRef against the larger catalog, or MosaicSelfRef on list 0.
         if args.mode == 'toref':
             msc = align.MosaicToRef(ref, lists, update_ref_orig=args.update_ref_orig,
@@ -284,7 +325,7 @@ def build_aligner(args):
             trans_class=transforms.PolyTransform,
             trans_args=[{'order': 1}, {'order': 1}], motion_models=['Linear'],
             use_ref_new=False, update_ref_orig=args.update_ref_orig,
-            mag_trans=True, init_guess_mode='name', verbose=0)
+            mag_trans=True, init_guess_mode='name', verbose=0, **args.opts)
         info = dict(n_lists=len(lists), n_ref=len(ref))
 
     else:
@@ -294,6 +335,7 @@ def build_aligner(args):
         cls = getattr(align, spec['class'])
         kwargs = dict(spec['kwargs'])
         kwargs['verbose'] = 0
+        kwargs.update(args.opts)
         if spec['class'] == 'MosaicToRef':
             msc = cls(spec['ref'], spec['lists'], **kwargs)
         else:
@@ -454,6 +496,7 @@ def run(args):
     row = dict(
         dataset=args.dataset, label=args.label, **info,
         keep_ref_rows=args.keep_ref_rows, update_ref_orig=args.update_ref_orig,
+        opts={k: repr(v) for k, v in args.opts.items()}, with_w=bool(args.with_w),
         processes=args.processes, match_workers=args.match_workers, n_boot=args.n_boot,
         profiled=bool(args.profile), load_s=round(t_load, 3), fit_s=round(t_fit, 3),
         peak_rss_loaded_mb=round(rss_loaded, 1), peak_rss_mb=round(peak_rss_mb(), 1),
@@ -572,12 +615,19 @@ def main():
     pr.add_argument('--seed', type=int, default=1)
     pr.add_argument('--update-ref-orig', default='False',
                     help="False, True, 'periter' or 'atend'")
-    pr.add_argument('--keep-ref-rows', choices=['off', 'all', 'footprint'], default='off')
+    pr.add_argument('--keep-ref-rows', choices=['off', 'all', 'footprint'],
+                    default='off',
+                    help='emulation of item 4 for code before it; on newer code use '
+                         '--opt keep_ref_orig=...')
     pr.add_argument('--processes', type=int, default=1)
     pr.add_argument('--match-workers', type=int, default=1)
     pr.add_argument('--n-boot', type=int, default=0)
     pr.add_argument('--no-profile', dest='profile', action='store_false')
     pr.add_argument('--save-table', help='pickle the output table here')
+    pr.add_argument('--opt', action='append', default=[], metavar='KEY=VALUE',
+                    help='extra constructor argument; repeatable')
+    pr.add_argument('--with-w', action='store_true',
+                    help="synthetic: give each detection a 'w' weight in [0.5, 1.5]")
 
     # estimate: costs of the motion-model gates on a saved table.
     pe = sub.add_parser('estimate', help='time model comparison and span on a saved table')
@@ -591,6 +641,7 @@ def main():
     if args.cmd == 'run':
         args.update_ref_orig = {'False': False, 'True': True}.get(args.update_ref_orig,
                                                                  args.update_ref_orig)
+        args.opts = parse_opts(args.opt)
         run(args)
     else:
         estimate(args)
