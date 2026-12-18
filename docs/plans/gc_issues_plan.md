@@ -230,7 +230,7 @@ The damage depends on `update_ref_orig`:
 
 **Decided.** A `ref_orig` row with one detection doesn't keep its catalog motion unless `update_ref_orig=False`. That is the PR #36 behavior, and it follows from item 9.
 
-**Open decision.** The default. Recommended: on for `MosaicToRef`, because silently losing catalog stars is the worse failure. But it changes the output of existing runs. The conservative choice is off. Decide after the performance check.
+**Decided (after the performance check).** `keep_ref_orig` takes `False`, `'footprint'` or `True`. `'footprint'` keeps only the `ref_orig` rows inside the lists' footprint: the union of the convex hulls of each list's transformed detections. That costs nothing measurable, while `True` costs +19% runtime and 2.9× the rows against a catalog covering 4× the field. Defaults: `'footprint'` for `MosaicToRef`; `False` for `MosaicSelfRef`, whose reference rows come from one of its own lists.
 
 ### 9. `MosaicToRef`: catalog motion models reach the output only with `update_ref_orig=False`
 
@@ -449,6 +449,10 @@ Extra columns are never transformed, so the output should be identical to the cu
 | 9 | In `MosaicToRef` output, reference rows carry catalog motion models only with `update_ref_orig=False`, or when frozen (`update_ref_motion=False`, kept in every mode). Otherwise the output model comes from the fit. |
 | 4 | A one-detection `ref_orig` row doesn't keep catalog motion unless `update_ref_orig=False` (follows from 9). |
 | 8 | Carrying only the alignment columns is on by default. |
+| 4 | `keep_ref_orig` is `False`, `'footprint'` or `True`; the default is `'footprint'` for `MosaicToRef` and `False` for `MosaicSelfRef`. |
+| 2 | `model_selection_at` defaults to `'iteration'` (about +2% runtime). |
+| PR #36, 2 | The per-run `min_epochs` argument is added with item 2, not in PR #36. |
+| Phase 0 | PRs #36 and #38 are merged into `tangent-plane-impl` (`5fbbcba`, `8d50b43`). The v1 rerun is skipped. |
 | 9 | Orbit fitting stays as it is: `attach_orbits` does not freeze orbits. The GC driver freezes its orbit stars (`update_ref_motion=False`). |
 | 1 | Final pass: `final_unmatched` and `final_ambiguous` each `'drop'` or `'new_row'`, default `'drop'`. Loop: `ambiguous` `'new_row'` or `'drop'`, default `'new_row'`. All defaults reproduce today's behavior. New modes are documented in the docstrings, `docs/alignment.rst` and `CHANGES.rst`. |
 
@@ -456,8 +460,6 @@ Extra columns are never transformed, so the output should be identical to the cu
 
 | # | Decision | Recommendation |
 |---|---|---|
-| 4 | Default for keeping reference rows | after the performance check; on for `MosaicToRef` if the cost is acceptable (changes output) |
-| 2 | `model_selection_at` default: `'iteration'` or `'final'` | after the performance check; `'iteration'` if its extra cost is small |
 | 8 | Caller-added working columns | `keep_columns` argument |
 
 ---
