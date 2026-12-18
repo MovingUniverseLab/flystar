@@ -833,8 +833,8 @@ class MosaicSelfRef(object):
         # Build the name_key column once before the iteration loop so the
         # match.match call sites can read it directly (updated when new stars
         # are added inside the loop via set_name_keys).
-        if self.name_match and 'name_key' not in self.ref_table.colnames:
-            self.ref_table['name_key'] = ref_name_keys(self.ref_table)
+        self.setup_name_keys()
+
         for nn in range(self.iters):
 
             # If we are on subsequent iterations, remove matching results from the
@@ -1859,6 +1859,35 @@ class MosaicSelfRef(object):
 
         return np.ones(len(keepers), dtype=bool)
 
+    def setup_name_keys(self):
+        """
+        Add the 'name_key' column to ref_table, if name matching needs it.
+
+        Every fit method must call this right after it builds ref_table and
+        before the first match: the match.match call sites in
+        match_and_transform read ref_table['name_key'] for every list.
+        Keeping the step in one method means an overriding fit cannot leave
+        it out (MosaicToRef.fit once did, and raised KeyError: 'name_key').
+
+        Returns
+        -------
+        None
+            ``self.ref_table`` gains 'name_key' in place when
+            ``self.name_match`` is set and the column is missing.
+
+        Notes
+        -----
+        Rows added later get their keys from set_name_keys, not from here.
+        """
+        # Nothing to do without name matching, or if the column exists.
+        if (not self.name_match) or ('name_key' in self.ref_table.colnames):
+            return None
+
+        # Keys for the rows the table has now (normally the reference rows).
+        self.ref_table['name_key'] = ref_name_keys(self.ref_table)
+
+        return None
+
     def list_processing_order(self):
         """
         Order in which match_and_transform visits the starlists.
@@ -2308,8 +2337,7 @@ class MosaicSelfRef(object):
         None
         """
         # Ensure name_key exists (match_lists may be called without a prior align).
-        if self.name_match and 'name_key' not in self.ref_table.colnames:
-            self.ref_table['name_key'] = ref_name_keys(self.ref_table)
+        self.setup_name_keys()
         for ii in range(self.N_lists):
             # Apply the XY transformation to a new copy of the starlist and
             # do one final match between the two (now transformed) lists.
@@ -3587,6 +3615,10 @@ class MosaicToRef(MosaicSelfRef):
         if 't0' in self.ref_list.colnames: self.t0_provided = True
         else: self.t0_provided = False
         self.ref_table = self.setup_ref_table_from_starlist(self.ref_list)
+
+        # Build name_key before the loop, the same way MosaicSelfRef.fit does:
+        # the matching calls in match_and_transform read it for every list.
+        self.setup_name_keys()
 
         ##########
         # Repeat transform + match of all the starlists several times.
