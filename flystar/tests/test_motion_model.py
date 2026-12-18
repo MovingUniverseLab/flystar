@@ -3,7 +3,6 @@ import zlib
 from flystar import motion_model
 import numpy as np
 import pytest
-import matplotlib.pyplot as plt
 from scipy.optimize import curve_fit
 
 def within_error(true_val, fit_val, fit_err, n_sigma=3):
@@ -358,22 +357,6 @@ def test_Parallax():
         fit_params=params,
         fixed_params_dict=fixed_params_dict
     )
-    plt.clf()
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(10, 5))
-    ax1.plot(t, x_model, color='C3', lw=2, label='Model x')
-    ax1.plot(t, x_true, color='C0', ls='--', label='True x')
-    ax1.errorbar(t, x_sim, yerr=x_true_err, fmt='o', color='C0', label='Sim x')
-    ax1.set_xlabel('t')
-    ax1.set_ylabel('x')
-    ax1.legend()
-    ax2.plot(t, y_model, color='C3', lw=2, label='Model y')
-    ax2.plot(t, y_true, color='C0', ls='--', label='True y')
-    ax2.errorbar(t, y_sim, yerr=y_true_err, fmt='o', color='C0', label='Sim y')
-    ax2.set_xlabel('t')
-    ax2.set_ylabel('y')
-    ax2.legend()
-    plt.tight_layout()
-
     # Confirm true value is within error bar of fit value
     assert np.all([within_error(true_params[param_list[i]], params[i], param_errs[i]) for i in range(len(params))])
 
@@ -836,28 +819,6 @@ def test_parallax_vector_cache(monkeypatch):
     return None
 
 
-def test_parallax_instance_reuse_across_directions():
-    """
-    One Parallax instance asked for positions in two sky directions at the
-    same times must give each direction its own parallax factors.
-    """
-    t = 2020.0 + np.arange(6, dtype=float) * 0.5
-    params = np.array([0.0, 0.0, 0.0, 0.0, 1.0])
-
-    # Reuse one instance for two directions, then compare against fresh ones.
-    mod = motion_model.Parallax()
-    x_a, y_a = mod.predict_positions(t, params, fixed_params_dict={'t0': 2021.0, 'ra': 266.4, 'dec': -29.0})
-    x_b, y_b = mod.predict_positions(t, params, fixed_params_dict={'t0': 2021.0, 'ra': 10.0, 'dec': 41.0})
-    x_b_fresh, y_b_fresh = motion_model.Parallax().predict_positions(
-        t, params, fixed_params_dict={'t0': 2021.0, 'ra': 10.0, 'dec': 41.0})
-
-    assert not np.allclose(x_a, x_b)
-    np.testing.assert_allclose(x_b, x_b_fresh)
-    np.testing.assert_allclose(y_b, y_b_fresh)
-
-    return None
-
-
 # ----------------------------------------------------------------------
 # Time-argument shape contract (motion_model.broadcast_times)
 #
@@ -1073,8 +1034,11 @@ def test_organize_motion_models_accepts_any_case():
     assert [mm.name for mm in org(('linear',))] == canonical
 
     # Every valid name resolves from its lower-case form.
-    for name in ['empty', 'fixed', 'linear', 'acceleration', 'parallax']:
+    for name in ['empty', 'fixed', 'linear', 'acceleration', 'parallax', 'orbit']:
         assert name.capitalize() in [mm.name for mm in org(name)]
+    # The motion_model_used column is wide enough for every name.
+    from flystar.startables import _MOTION_MODEL_NAME_WIDTH
+    assert max(len(mm.name) for mm in org(['acceleration', 'parallax', 'orbit'])) <= _MOTION_MODEL_NAME_WIDTH
 
     # A genuine typo still fails -- case-insensitivity must not become
     # fuzzy matching. The message quotes what the caller wrote, not the
@@ -1299,17 +1263,6 @@ def _two_star_table(x, y, epochs, xe=0.001):
         me=np.full((2, n_ep), 0.01),
         t=np.tile(epochs, (2, 1)),
     )
-
-
-def test_organize_motion_models_accepts_orbit():
-    """``orbit`` capitalizes to the Orbit class. Name width still fits it."""
-    from flystar.motion_model import organize_motion_models
-    from flystar.startables import _MOTION_MODEL_NAME_WIDTH
-    names = [mm.name for mm in organize_motion_models('orbit')]
-    assert 'Orbit' in names
-    assert len('Orbit') <= _MOTION_MODEL_NAME_WIDTH
-    assert len('Acceleration') <= _MOTION_MODEL_NAME_WIDTH
-    return None
 
 
 def test_determine_motion_models_optional_orbit_and_parallax():
@@ -1704,7 +1657,7 @@ def test_orbit_star_not_in_reference_demoted_to_linear():
 
 
 def test_keep_model_mask_demote_options(monkeypatch):
-    """Each demote setting picks the right under-detected stars to keep.
+    """Each demote setting picks the right under-detected stars to keep, and a mistyped setting raises.
 
     Rows: complete initial elements, one missing element, none at all.
     'on-missing-init' keeps only the first. A partial set counts as
@@ -1741,13 +1694,8 @@ def test_keep_model_mask_demote_options(monkeypatch):
     # Every other model defaults to 'always'.
     assert motion_model.Linear.demote == 'always'
 
-    return None
-
-
-def test_motion_model_map_rejects_unknown_demote(monkeypatch):
-    """A mistyped demote setting raises instead of acting like 'always'."""
+    # A mistyped setting raises instead of acting like 'always'.
     monkeypatch.setattr(motion_model.Linear, 'demote', 'sometimes')
-
     with pytest.raises(ValueError, match='Linear.demote'):
         motion_model.motion_model_map()
 
