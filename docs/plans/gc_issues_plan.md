@@ -143,6 +143,61 @@ Run on three data sets: v1, a `MosaicToRef` run against Gaia, and a large synthe
 
 For each data set, record the runtime, peak memory and number of output rows, with each option on and off, and the share of runtime per stage from step 1. Put the table in this plan. Use it to decide item 4's default and the `model_selection_at` default, and whether the information criterion and the baseline gate go ahead at all. (Their defaults are decided already: off.)
 
+### Results (2026-12-17)
+
+**Setup.**
+
+- Code: `tangent-plane-impl` at `0e1b6b8`: Phase 1 done, Phase 0 (PRs #36, #38) not yet merged.
+- Machine: the laptop, one process, `match_workers=1`.
+- Method: `docs/benchmark_alignment.py`, one run per configuration, under cProfile. The profiler adds some overhead, and the stages overlap, so their shares don't sum to 100%.
+- Data sets:
+  - Roman F146: the commissioning `stack_align.py` settings, 35 lists, `Fixed` motion model, with 30″ and 60″ boxes.
+  - Synthetic: 35 lists over 5 years, moving stars, `Fixed` and `Linear` models, 2 iterations.
+  - Synthetic `MosaicToRef`: against a `Linear` catalog covering 4× the lists' area, `update_ref_orig=False`.
+- Not run here: GC v1 (its data isn't on the laptop). The repo's Gaia example is too small to time (570 rows, under 1 s).
+
+**Baseline (Phase 1 code).**
+
+| Data set | Stars per list | Fit (s) | Peak RSS (GB) | Output rows | Table (MB) | Largest stages |
+|---|---|---|---|---|---|---|
+| F146, 30″ box | ~3,000 | 7.3 | 0.89 | 9,916 | 48 | `gc.collect` 44%, motion-model fits 17%, matching 10% |
+| F146, 60″ box | ~11,500 | 16.9 | 3.18 | 41,862 | 202 | motion-model fits 32%, matching 19%, `gc.collect` 19% |
+| Synthetic `MosaicSelfRef` | 10⁴ | 9.2 | 1.12 | 16,160 | 68 | motion-model fits 34%, `gc.collect` 23%, matching 19% |
+| Synthetic `MosaicSelfRef` | 10⁵ | 61.7 | 4.84 | 161,671 | 678 | motion-model fits 43%, matching 32%, table growth 10% |
+| Synthetic `MosaicToRef` | 10⁴ | 9.4 | 2.08 | 16,117 | 68 | `gc.collect` 24%, matching 21%, motion-model fits 18% |
+
+The aggregate step (and its motion-model fit) runs 71 times in a 35-list, 2-iteration run (N_lists × iters + 1), and 106 times in the 3-iteration F146 run.
+
+**Information criterion (item 2).** These times are from `estimate`, on the finished synthetic tables:
+
+- **One comparison.** One count-rule fit takes 0.040 s (10⁴ table) and 0.40 s (10⁵ table). A comparison, fitting `Fixed` and `Linear` separately, takes 2.0–2.2× as long, so each comparison adds about 0.05 s or 0.39 s.
+- **`'iteration'`** (3 comparisons in a 2-iteration run): +0.15 s on 9.2 s (+1.6%), and +1.2 s on 61.7 s (+1.9%).
+- **`'final'`** (1 comparison): +0.05 s (+0.5%), and +0.4 s (+0.6%).
+- **For reference, a comparison after every list** (71): +3.5 s (+38%), and +28 s (+45%). Restricting comparisons to selection points is what makes the criterion affordable.
+
+**Baseline gate (item 2).** The per-star time span takes 0.8 ms (10⁴ rows) and 10 ms (10⁵ rows). Even computed in every one of the 71 fits, that is 0.7 s on 61.7 s (about 1%).
+
+**Keeping reference rows (item 4).** On the synthetic `MosaicToRef` run, which emulates the item 4 cleanup without the catalog-value restore:
+
+| Variant | Fit (s) | Peak RSS (GB) | Output rows | Table (MB) |
+|---|---|---|---|---|
+| Off (today) | 9.4 | 2.08 | 16,117 | 68 |
+| Keep all `ref_orig` rows | 11.2 (+19%) | 2.18 (+5%) | 46,158 (2.9×) | 196 (2.9×) |
+| Keep `ref_orig` rows inside the lists' footprint | 9.1 (±0%) | 2.03 (±0%) | 16,168 | 68 |
+
+The catalog has 30,000 stars outside the lists' field. Each of the three cleanups removes them today, and "keep all" carries every one of them through all matching and table growth. Inside the footprint, only 149 reference rows would have been removed. Those are the rows item 4 is about, and keeping them costs nothing measurable.
+
+**Findings outside the plan.**
+
+- **`gc.collect()` after every list** (`align.py:1466`, "clean up memory after each iteration"). It takes about 30 ms per call, whatever the data size, so 2–3 s per run: 44% of the F146 30″ run, 19% of the 60″ run, 4% of the 10⁵ run.
+- **Peak memory is 5–19× the output table:** 3.2 GB for a 202 MB table (F146 60″) and 4.8 GB for a 678 MB table (10⁵ synthetic). Item 8 removes the extra columns, but most of the peak is elsewhere, probably the per-list copies of the reference list and starlists. A memory profile would say where.
+
+**Conclusions.**
+
+- **Item 4:** restricting kept reference rows to the lists' footprint costs nothing, while keeping every row costs +19% runtime and 2.9× the rows when the catalog covers 4× the field. Recommended: build the footprint restriction into item 4, and turn the option on for `MosaicToRef`.
+- **Item 2, `model_selection_at`:** `'iteration'` costs about 2%, and `'final'` about 0.5%. Recommended default: `'iteration'`.
+- **Item 2 overall:** the criterion and the baseline gate both cost little at selection points. Recommended: go ahead with both, off by default as decided.
+
 ---
 
 ## Phase 2
