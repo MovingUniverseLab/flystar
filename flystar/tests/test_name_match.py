@@ -116,6 +116,16 @@ def test_tiebreak_legacy_duplicate_claim_resolved_by_name():
     assert pairs(i1, i2) == {1: 0}
 
 
+def test_prefer_original_row_and_availability():
+    x2 = np.array([0.0, 0.3]); y2 = np.zeros(2)
+    n2 = np.array(["S0-2", "S0-2"]); pref = np.array([True, False])
+    j = match.same_name_candidates([0], np.array(["S0-2"]), n2, np.array([0.25]),
+                                   np.array([0.0]), x2, y2, 1.0, prefer2=pref)
+    assert j.tolist() == [0]
+    j = match.same_name_candidates([0], np.array(["S0-2"]), n2, np.array([0.25]),
+                                   np.array([0.0]), x2, y2, 1.0, prefer2=pref,
+                                   avail2=np.array([False, True]))
+    assert j.tolist() == [1]
 
 
 def test_duplicate_list_names_not_used():
@@ -239,6 +249,13 @@ def test_override_exclusion_and_duplicates():
                               names2=np.array(["S0-2", "S0-3"]),
                               name_dr_tol=2.0, verbose=0)
     assert len(i1) == 0
+    # Duplicate ref rows: the original (preferred) row wins over the nearer.
+    i1, i2, _, _ = match.match(x1[:1], y1[:1], m1[:1], x2, y2, m2, 0.01,
+                               names1=np.array(["S0-2"]),
+                               names2=np.array(["S0-2", "S0-2"]),
+                               name_prefer2=np.array([False, True]),
+                               name_dr_tol=2.0, verbose=0)
+    assert pairs(i1, i2) == {0: 1}
 
 
 def test_bad_name_mode():
@@ -355,5 +372,109 @@ def test_mosaic_fit_with_name_match(mosaic):
     keys = np.asarray(tab['name_key']).astype(str)
     assert len(tab) == n
     assert tab['n_detect'][keys == 'S0-2'].tolist() == [n_ep]
+
+    return None
+
+
+@pytest.mark.parametrize("name_mode", ["override", "tiebreak"])
+@pytest.mark.parametrize("mode", ["legacy", "chi2"])
+def test_same_name_prefers_original_row(mode, name_mode):
+    """
+    A name carried by an original row and a nearer added row pairs with the
+    original row.
+
+    Parameters
+    ----------
+    mode : str
+        Positional matching, 'legacy' or 'chi2'.
+    name_mode : str
+        Name matching, 'override' or 'tiebreak'.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    name_key gives an original reference row and the rows added during a
+    run the same plain name. In ambiguous_setup() the list star at x=0.32 is
+    ambiguous between ref 0 (dr 0.32) and ref 1 (dr 0.28), so both name
+    modes reach the name step. Both rows are 'S0-2'; ref 0 is the original.
+    """
+    x1, y1, m1, x2, y2, m2 = ambiguous_setup()
+    n1 = np.array(["S0-2", "irs16C"])
+    n2 = np.array(["S0-2", "S0-2", "irs16C"])
+    kw = dict(matching=mode, names1=n1, names2=n2, name_dr_tol=1.0,
+              name_mode=name_mode, **KW)
+
+    # Without a preference, the nearer same-name row (ref 1) wins.
+    i1, i2, _, _ = match.match(x1, y1, m1, x2, y2, m2, 1.0, **kw)
+    assert pairs(i1, i2)[0] == 1
+
+    # With the original row preferred, it wins although it is farther.
+    prefer = np.array([True, False, True])
+    i1, i2, _, _ = match.match(x1, y1, m1, x2, y2, m2, 1.0,
+                               name_prefer2=prefer, **kw)
+    assert pairs(i1, i2) == {0: 0, 1: 2}
+
+    return None
+
+
+@pytest.mark.parametrize("mosaic", ["MosaicSelfRef", "MosaicToRef"])
+def test_mosaic_fit_prefers_original_row(mosaic):
+    """
+    Through a full fit, a named star rejoins its original row, not a nearer
+    row added for the same name earlier in the run.
+
+    Parameters
+    ----------
+    mosaic : str
+        'MosaicSelfRef' or 'MosaicToRef'.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    S0-2 is at its reference position in epoch 0. In epoch 1 it is 0.5 off,
+    beyond name_match_dr_tol (0.3), so it gets an added row whose name_key
+    is also 'S0-2'. In epoch 2 it is 0.28 off: inside the gate of both rows
+    and nearer the added one (0.22 away). It must pair with the original
+    row, which then holds epochs 0 and 2.
+    """
+    ref, lists = _name_match_lists(offset=0.0)
+    n_ep = len(lists)
+    x_ref = ref['x'][0]
+
+    # Place S0-2 per epoch: on its row, far off, then nearer the added row.
+    lists[1]['x'][0] = x_ref + 0.5
+    lists[2]['x'][0] = x_ref + 0.28
+
+    kw = dict(dr_tol=[0.1], dm_tol=[1], outlier_tol=[None],
+              motion_models=['Fixed'], init_guess_mode='name', verbose=0,
+              name_match=True, name_match_dr_tol=0.3)
+
+    # Fresh copies: fit() modifies the input lists.
+    star_lists = [sl.copy() for sl in lists]
+    if mosaic == 'MosaicToRef':
+        msc = align.MosaicToRef(ref.copy(), star_lists, **kw)
+    else:
+        msc = align.MosaicSelfRef(star_lists, **kw)
+    msc.fit()
+    tab = msc.ref_table
+
+    # Two rows carry the key 'S0-2': the original and the added one.
+    keys = np.asarray(tab['name_key']).astype(str)
+    rows = np.flatnonzero(keys == 'S0-2')
+    assert len(rows) == 2
+
+    # The original row holds epochs 0 and 2; the added row only epoch 1.
+    orig = rows[np.asarray(tab['ref_orig'][rows], dtype=bool)][0]
+    added = rows[~np.asarray(tab['ref_orig'][rows], dtype=bool)][0]
+    detected = np.isfinite(tab['x'])
+    assert detected[orig].tolist() == [True, False, True]
+    assert detected[added].tolist() == [False, True, False]
+    assert n_ep == 3
 
     return None

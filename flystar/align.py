@@ -1204,6 +1204,8 @@ class MosaicSelfRef(object):
             _use = np.asarray(use_in_trans, dtype=bool)
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
+                # Original reference rows win among same-name candidates.
+                _prefer = self.name_prefer_mask()
             idx1, idx2, dr, dm = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 ref_list['x'][use_in_trans], ref_list['y'][use_in_trans], ref_list['m'][use_in_trans],
@@ -1212,6 +1214,7 @@ class MosaicSelfRef(object):
                 sigma_pos=self.match_sigma_pos, sigma_mag=self.match_sigma_mag,
                 names1=np.asarray(star_list_T['name']).astype(str) if self.name_match else None,
                 names2=_keys[_use] if self.name_match else None,
+                name_prefer2=_prefer[_use] if self.name_match else None,
                 name_dr_tol=self.name_match_dr_tol[nn] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
@@ -1397,6 +1400,8 @@ class MosaicSelfRef(object):
 
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
+                # Original reference rows win among same-name candidates.
+                _prefer = self.name_prefer_mask()
             idx_lis, idx_ref, dr, dm = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 ref_list['x'], ref_list['y'], ref_list['m'],
@@ -1405,6 +1410,7 @@ class MosaicSelfRef(object):
                 sigma_pos=self.match_sigma_pos, sigma_mag=self.match_sigma_mag,
                 names1=np.asarray(star_list_T['name']).astype(str) if self.name_match else None,
                 names2=_keys if self.name_match else None,
+                name_prefer2=_prefer if self.name_match else None,
                 name_dr_tol=self.name_match_dr_tol[nn] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
@@ -1888,6 +1894,31 @@ class MosaicSelfRef(object):
 
         return None
 
+    def name_prefer_mask(self):
+        """
+        Reference-table rows preferred among same-name match candidates.
+
+        name_key gives an original reference row and the rows added during
+        the run the same plain name (see set_name_keys), so several rows can
+        carry one name. Name matching must then pick the original row, which
+        is the star the name was assigned to, before the nearest added row.
+
+        Returns
+        -------
+        prefer : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            True on original reference rows ('ref_orig'). All False if the
+            table has no 'ref_orig' column.
+        """
+        n_rows = len(self.ref_table)
+
+        # Tables without ref_orig have no original rows to prefer.
+        if 'ref_orig' not in self.ref_table.colnames:
+            return np.zeros(n_rows, dtype=bool)
+
+        prefer = np.asarray(self.ref_table['ref_orig'], dtype=bool)
+
+        return prefer
+
     def list_processing_order(self):
         """
         Order in which match_and_transform visits the starlists.
@@ -2355,6 +2386,8 @@ class MosaicSelfRef(object):
 
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
+                # Original reference rows win among same-name candidates.
+                _prefer = self.name_prefer_mask()
             idx_lis, idx_ref, dr, dm = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 xref, yref, mref,
@@ -2364,6 +2397,7 @@ class MosaicSelfRef(object):
                 sigma_pos=self.match_sigma_pos, sigma_mag=self.match_sigma_mag,
                 names1=np.asarray(star_list_T['name']).astype(str) if self.name_match else None,
                 names2=_keys if self.name_match else None,
+                name_prefer2=_prefer if self.name_match else None,
                 name_dr_tol=self.name_match_dr_tol[-1] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
