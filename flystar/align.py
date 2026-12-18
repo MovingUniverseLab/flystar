@@ -940,6 +940,9 @@ class MosaicSelfRef(object):
         # Count detections and drop the rows with none (see keep_ref_orig).
         self.cleanup_zero_detections('final')
 
+        # Flag the rows whose motion model is the input catalog's.
+        self.set_motion_model_from_ref()
+
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the
             # end of that iteration, and this call comes after a further stage
@@ -2227,6 +2230,32 @@ class MosaicSelfRef(object):
 
         return None
 
+    def set_motion_model_from_ref(self):
+        """
+        Add the 'motion_model_from_ref' column to the reference table.
+
+        True where a row's output motion model and parameters are the
+        reference list's rather than a fit to the lists' detections: frozen
+        rows (``update_ref_motion`` False), and every reference row when
+        update_ref_orig is False.
+
+        Returns
+        -------
+        None
+        """
+        tab = self.ref_table
+
+        # Frozen rows always hold their input motion model.
+        from_ref = np.array(motion_model.frozen_motion_mask(tab), dtype=bool)
+
+        # With update_ref_orig=False, every catalog row is held too.
+        if (not self.update_ref_orig) and ('ref_orig' in tab.colnames):
+            from_ref |= np.asarray(tab['ref_orig'], dtype=bool)
+
+        tab['motion_model_from_ref'] = from_ref
+
+        return None
+
     def list_processing_order(self):
         """
         Order in which match_and_transform visits the starlists.
@@ -2350,7 +2379,8 @@ class MosaicSelfRef(object):
 
         return
 
-    def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None, processes=1, chunksize=None, mp_star_threshold=100_000):
+    def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None, processes=1, chunksize=None,
+                                    mp_star_threshold=100_000, demote_held=None):
         """        Average positions or fit velocities.
         Average magnitudes.
         Calculate bootstrap errors if desired.
@@ -2377,6 +2407,13 @@ class MosaicSelfRef(object):
             Minimum number of stars needing the per-star fitting path before
             a multiprocessing Pool is used, even when processes > 1. See
             :meth:`fit`, by default 100_000.
+        demote_held : array-like of bool, shape = [len(self.ref_table)], optional
+            Rows whose requested model is demoted when they have too few
+            epochs for it, even if the model's ``demote`` setting would hold
+            it (e.g. an ``Orbit`` with catalog elements); their held model's
+            parameters are cleared. Rows in keep_orig, and frozen rows, are
+            restored afterwards as usual. By default None (every model
+            follows its own ``demote``).
 
         Returns
         -------
@@ -2490,6 +2527,10 @@ class MosaicSelfRef(object):
         # (e.g. an Orbit with initial elements) must not be averaged by
         # combine_lists_xym, which would replace x0/y0 and ignore the model.
         # Frozen stars are already outside need_update.
+        # Rows in demote_held are averaged like any other: their held model
+        # is demoted.
+        if demote_held is not None:
+            demote_held = np.asarray(demote_held, dtype=bool)
         if 'motion_model_input' in self.ref_table.colnames:
             mm_map = motion_model.motion_model_map()
             requested = np.asarray(self.ref_table['motion_model_input']).astype(str)
@@ -2497,7 +2538,10 @@ class MosaicSelfRef(object):
                 if (name not in mm_map) or (mm_map[name].demote == 'always'):
                     continue
                 rows = guaranteed_simple & (requested == name)
-                guaranteed_simple[rows] = ~mm_map[name].keep_model_mask(self.ref_table, rows)
+                keep_model = mm_map[name].keep_model_mask(self.ref_table, rows)
+                if demote_held is not None:
+                    keep_model &= ~demote_held[rows]
+                guaranteed_simple[rows] = ~keep_model
 
         need_update = fit_star_idxs if fit_star_idxs is not None else np.ones(len(self.ref_table), dtype=bool)
         simple_idxs = guaranteed_simple & need_update
@@ -2525,24 +2569,36 @@ class MosaicSelfRef(object):
             valid = np.isfinite(self.ref_table['x']) & np.isfinite(self.ref_table['y'])
             if weighted_xy:
                 valid &= np.isfinite(self.ref_table['xe']) & np.isfinite(self.ref_table['ye'])
-            one_epoch = np.flatnonzero(simple_idxs & (valid.sum(axis=1) == 1))
-            if len(one_epoch) > 0:
-                if 'motion_model_used' in self.ref_table.colnames:
-                    self.ref_table['motion_model_used'][one_epoch] = 'Fixed'
-                # Only models that fit_motion_models demotes outright. Models
-                # that can keep a star on its initial values (demote 'never'
-                # or 'on-missing-init', e.g. Orbit) use those values as the
-                # starting point of their fit, so they are left alone.
-                for mm in motion_model.motion_model_map().values():
-                    if mm.name in ('Fixed', 'Empty') or mm.demote != 'always':
+            n_valid = valid.sum(axis=1)
+            one_epoch = np.flatnonzero(simple_idxs & (n_valid == 1))
+            if len(one_epoch) > 0 and 'motion_model_used' in self.ref_table.colnames:
+                self.ref_table['motion_model_used'][one_epoch] = 'Fixed'
+
+            # Rows in demote_held lose their held model's parameters too, with
+            # one epoch or none, so no catalog motion is left behind.
+            if demote_held is not None:
+                held_rows = np.flatnonzero(simple_idxs & demote_held & (n_valid <= 1))
+            else:
+                held_rows = np.zeros(0, dtype=int)
+
+            # Models that fit_motion_models demotes outright are cleared on
+            # every one-epoch row. Models that can keep a star on its initial
+            # values (demote 'never' or 'on-missing-init', e.g. Orbit) use
+            # those values as the starting point of their fit, so they are
+            # cleared only on the demote_held rows.
+            for mm in motion_model.motion_model_map().values():
+                if mm.name in ('Fixed', 'Empty'):
+                    continue
+                rows = one_epoch if mm.demote == 'always' else held_rows
+                if len(rows) == 0:
+                    continue
+                for par in mm.fit_param_names:
+                    if par in ('x0', 'y0'):
                         continue
-                    for par in mm.fit_param_names:
-                        if par in ('x0', 'y0'):
-                            continue
-                        if par in self.ref_table.colnames:
-                            self.ref_table[par][one_epoch] = np.nan
-                        if par + '_err' in self.ref_table.colnames:
-                            self.ref_table[par + '_err'][one_epoch] = np.inf
+                    if par in self.ref_table.colnames:
+                        self.ref_table[par][rows] = np.nan
+                    if par + '_err' in self.ref_table.colnames:
+                        self.ref_table[par + '_err'][rows] = np.inf
 
         if np.any(complex_idxs):
             self.ref_table.fit_motion_models(
@@ -2556,7 +2612,8 @@ class MosaicSelfRef(object):
                 processes=processes,
                 chunksize=chunksize,
                 mp_star_threshold=mp_star_threshold,
-                verbose=self.verbose
+                verbose=self.verbose,
+                demote_held=demote_held
             )
             # Combine (transformed) magnitudes
             if 'me' in self.ref_table.colnames:
@@ -3484,6 +3541,20 @@ class MosaicToRef(MosaicSelfRef):
             newly identified stars that end up in ref_table will always be updated; but not always
             used for transformation fitting.
 
+            In the final catalog, a reference star's motion model and its
+            parameters come from the catalog only with update_ref_orig=False,
+            or when the star is frozen (update_ref_motion=False). With True,
+            'periter' or 'atend', every other reference star gets the model
+            fit to the lists' detections, and nothing of the catalog's motion
+            model is carried over: a star with too few epochs for its catalog
+            model is demoted, even a model that would otherwise be held on its
+            catalog values (an Orbit with elements); a star detected once is
+            Fixed at that detection; and a star with no detections, kept by
+            keep_ref_orig, is Empty. During the iterations catalog values are
+            still used to predict positions for matching. The output column
+            'motion_model_from_ref' is True on the rows whose motion model is
+            the catalog's.
+
             See also update_ref_motion in ref_list below.
 
         keep_ref_orig : bool or 'footprint', optional
@@ -4081,11 +4152,20 @@ class MosaicToRef(MosaicSelfRef):
             print("**********")
 
         self.match_lists(self.dr_tol[-1], self.dm_tol[-1], workers=match_workers)
+
+        # Final aggregates. Catalog motion models reach the output only with
+        # update_ref_orig=False (keep_orig holds every catalog row) or for
+        # frozen stars (held inside update_ref_table_aggregates). Otherwise
+        # catalog rows are refit, and a held model (e.g. an Orbit with
+        # catalog elements) on a row with too few epochs is demoted.
         if self.update_ref_orig:
-            keep_orig=None
+            keep_orig = None
+            demote_held = np.asarray(self.ref_table['ref_orig'], dtype=bool)
         else:
             keep_orig = self.ref_table['ref_orig']
-        self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
+            demote_held = None
+        self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize,
+                                         mp_star_threshold=mp_star_threshold, demote_held=demote_held)
 
         ##########
         # Clean up output table.
@@ -4096,6 +4176,9 @@ class MosaicToRef(MosaicSelfRef):
 
         # Count detections and drop the rows with none (see keep_ref_orig).
         self.cleanup_zero_detections('final')
+
+        # Flag the rows whose motion model is the input catalog's.
+        self.set_motion_model_from_ref()
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the

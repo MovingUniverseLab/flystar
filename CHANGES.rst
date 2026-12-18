@@ -63,6 +63,15 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   to ``False``. Every cleanup is now recorded: ``self.removed_rows`` lists
   the removed rows by name, and ``ref_table.meta`` carries the counts
   (``n_removed_rows``, ``n_removed_ref_orig``, ``n_kept_ref_orig``).
+- ``MosaicToRef``: catalog motion models now reach the output only with
+  ``update_ref_orig=False``, or for frozen stars (``update_ref_motion`` False).
+  With ``True``, ``'periter'`` or ``'atend'``, the final pass also demotes a
+  held model on a catalog star with too few epochs to fit it, such as an
+  unfrozen ``Orbit`` with catalog elements, which before came out unchanged.
+  To keep a catalog orbit, freeze that star. The new boolean output column
+  ``motion_model_from_ref`` is True on the rows whose motion model is the
+  input's (in ``MosaicSelfRef``, the frozen rows). ``fit_motion_models`` and
+  ``update_ref_table_aggregates`` take a matching ``demote_held`` row mask.
 
 Bug fixes
 ---------

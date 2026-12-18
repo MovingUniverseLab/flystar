@@ -958,7 +958,8 @@ class StarTable(Table):
             processes=1,
             chunksize=None,
             mp_star_threshold=100_000,
-            verbose=True
+            verbose=True,
+            demote_held=None
     ):
         """Fit velocity for star table
 
@@ -1042,6 +1043,14 @@ class StarTable(Table):
             (default) is a conservative choice. By default 100_000.
         verbose : bool, optional
             Print verbose messages or not, by default True
+        demote_held : array_like of bool, shape = [len(self)], optional
+            Stars whose requested model is demoted, when they have too few
+            epochs for it, even if the model's ``demote`` setting would hold
+            it (``'never'``, or ``'on-missing-init'`` with initial values),
+            as with ``demote='always'``. ``MosaicToRef`` passes its
+            reference rows here in the final pass, so a catalog model the
+            detections cannot support does not reach the output. By default
+            None (every model follows its own ``demote``).
 
 
         Raises
@@ -1123,13 +1132,20 @@ class StarTable(Table):
 
             sub_table = self[select_idx]
             orig_meta_keys = set(self.meta.keys())
+
+            # The demotion mask follows the rows into the subtable.
+            sub_demote_held = None
+            if demote_held is not None:
+                sub_demote_held = np.asarray(demote_held, dtype=bool)[select_idx]
+
             sub_table.fit_motion_models(
                 motion_models=motion_models, fixed_params_dict=sub_fixed_params_dict,
                 weighting=weighting, absolute_sigma=absolute_sigma,
                 select_stars=None, keep_existing=keep_existing,
                 bootstrap=bootstrap, seed=seed, mask_value=mask_value, mask_lists=mask_lists,
                 fill_value=fill_value, art_star=art_star, processes=processes,
-                chunksize=chunksize, mp_star_threshold=mp_star_threshold, verbose=verbose
+                chunksize=chunksize, mp_star_threshold=mp_star_threshold, verbose=verbose,
+                demote_held=sub_demote_held
             )
 
             for col_name in sub_table.colnames:
@@ -1358,11 +1374,15 @@ class StarTable(Table):
             required_params = np.array([all_mm_map[mm_name].required_epochs() for mm_name in self['motion_model_input']])
             reassign_mm = n_fit < required_params
 
-            # Each model's demote setting decides which under-detected stars keep it.
+            # Each model's demote setting decides which under-detected stars
+            # keep it. Stars in demote_held are demoted regardless.
             mm_input = np.asarray(self['motion_model_input']).astype(str)
             for name in np.unique(mm_input[reassign_mm]):
                 rows = reassign_mm & (mm_input == name)
-                reassign_mm[rows] = ~all_mm_map[name].keep_model_mask(self, rows)
+                keep = all_mm_map[name].keep_model_mask(self, rows)
+                if demote_held is not None:
+                    keep &= ~np.asarray(demote_held, dtype=bool)[rows]
+                reassign_mm[rows] = ~keep
 
             mm_digitized = np.digitize(
                 x=n_fit[reassign_mm],

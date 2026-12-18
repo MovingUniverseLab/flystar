@@ -281,6 +281,11 @@ Which stars drive the fit
        absolute frame such as Gaia; ``True`` treats the reference as an initial
        guess.  'periter' updates only on the final list pass; 'atend' keeps
        original values everywhere.  See also update_ref_motion below.
+       In the output, catalog motion models survive only with ``False`` or
+       for frozen stars; otherwise every catalog star gets the model its
+       detections support, and a catalog ``Orbit`` with too few epochs is
+       demoted. ``motion_model_from_ref`` marks the rows whose motion model
+       is the catalog's.
    * - ``keep_ref_orig``
      - ``'footprint'`` / ``False``
      - Which reference rows survive when rows with no detections are removed,

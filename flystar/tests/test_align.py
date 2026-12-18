@@ -2678,6 +2678,12 @@ def test_update_ref_orig_holds_or_refits_around_a_frozen_orbit():
         # Test that the motion model used is correct.
         assert tab['motion_model_used'][i_fix] == 'Orbit'
 
+        # The frozen orbit carries catalog motion in every mode; the fit
+        # orbit and the Linear star only under update_ref_orig=False.
+        assert tab['motion_model_from_ref'][i_fix]
+        assert tab['motion_model_from_ref'][i_fit] == (setting is False)
+        assert tab['motion_model_from_ref'][i_lin] == (setting is False)
+
         # Test that the fit orbit elements are correct.
         fit_el = np.array([
                 tab[name][i_fit]
@@ -2747,6 +2753,11 @@ def test_mosaic_fit_and_fixed_orbit_with_update_ref_orig():
     # Test that the linear star velocity is correct.
     assert tab['vx'][i_lin] != truth['lin_vx_cat']
 
+    # Only the frozen orbit carries catalog motion.
+    assert tab['motion_model_from_ref'][i_fix]
+    assert not tab['motion_model_from_ref'][i_fit]
+    assert not tab['motion_model_from_ref'][i_lin]
+
     # Test data for a tiny mosaic with anchor stars 
     # plus one frozen orbit, one optional fit orbit, and one Linear star.
     held, _truth = _tiny_mosaic(
@@ -2760,6 +2771,7 @@ def test_mosaic_fit_and_fixed_orbit_with_update_ref_orig():
     np.testing.assert_array_equal(held_el, truth['orb_init'])
     assert htab['vx'][k] == truth['lin_vx_cat']
     assert htab['x0'][j] == 7.0
+    assert htab['motion_model_from_ref'][j] and htab['motion_model_from_ref'][k]
 
     return None
 
@@ -2844,6 +2856,7 @@ def test_zero_detection_frozen_orbit_is_unchanged_then_dropped(keep_ref_orig):
     row = mosaic.ref_table[np.where(out_names == 'orb_none')[0][0]]
     assert row['n_detect'] == 0
     assert row['motion_model_used'] == 'Orbit'
+    assert row['motion_model_from_ref']
     for key, value in zip(
         ('orb_P', 'orb_t0', 'orb_e', 'orb_i', 'orb_Omega', 'orb_omega'),
         elements,
@@ -3056,6 +3069,202 @@ def test_keep_ref_orig_rejects_bad_value():
 
     with pytest.raises(ValueError, match='keep_ref_orig'):
         align.MosaicToRef(ref, lists, dr_tol=[0.1], keep_ref_orig='all')
+
+    return None
+
+
+def _motion_rule_mosaic(update_ref_orig):
+    """
+    A Gaia-like Linear catalog for the item 9 rule, fit with MosaicToRef.
+
+    Stars, besides the anchors c0-c4:
+    'many' is detected in all four lists, moving 0.004 faster in x than its
+    catalog motion; 'once' only in the first list; 'frozen' in all four,
+    moving like 'many' but with update_ref_motion=False; 'unseen' in none,
+    inside the lists' footprint.
+
+    Parameters
+    ----------
+    update_ref_orig : bool or str
+        Passed to MosaicToRef.
+
+    Returns
+    -------
+    mosaic : MosaicToRef
+        The fitted mosaic.
+    catalog : StarList
+        The catalog it was fit against.
+    """
+    names = np.array(['many', 'once', 'frozen', 'unseen',
+                      'c0', 'c1', 'c2', 'c3', 'c4'])
+    x0 = np.array([4.0, 16.0, 6.0, 12.0, 0.0, 20.0, 0.0, 20.0, 10.0])
+    y0 = np.array([14.0, 4.0, 6.0, 8.0, 0.0, 0.0, 20.0, 20.0, 10.0])
+    vx = np.array([0.01, -0.01, 0.005, 0.01, 0.02, -0.01, 0.0, 0.01, -0.02])
+    vy = np.array([-0.01, 0.01, 0.0, -0.02, 0.01, 0.0, -0.01, 0.02, 0.01])
+    t0 = 2013.0
+    n_stars = len(names)
+
+    # The catalog, with errors on every motion parameter.
+    ref = starlists.StarList(
+        name=names, x=x0.copy(), y=y0.copy(), m=np.full(n_stars, 15.0),
+        xe=np.full(n_stars, 0.001), ye=np.full(n_stars, 0.001),
+        me=np.full(n_stars, 0.01),
+    )
+    ref['x0'] = x0
+    ref['y0'] = y0
+    ref['vx'] = vx
+    ref['vy'] = vy
+    ref['t0'] = np.full(n_stars, t0)
+    for col in ('x0_err', 'y0_err', 'vx_err', 'vy_err'):
+        ref[col] = np.full(n_stars, 0.001)
+    ref['update_ref_motion'] = names != 'frozen'
+
+    # True motions: 'many' and 'frozen' move faster than the catalog says.
+    vx_true = vx + np.where(np.isin(names, ['many', 'frozen']), 0.004, 0.0)
+
+    # The lists: four epochs. 'once' is only in the first; 'unseen' in none.
+    lists = []
+    for kk, epoch in enumerate([2010.0, 2012.0, 2014.0, 2016.0]):
+        dt = epoch - t0
+        seen = names != 'unseen'
+        if kk > 0:
+            seen &= names != 'once'
+        n_seen = int(seen.sum())
+        sl = starlists.StarList(
+            name=names[seen], x=(x0 + vx_true * dt)[seen],
+            y=(y0 + vy * dt)[seen], m=np.full(n_seen, 15.0),
+            xe=np.full(n_seen, 0.001), ye=np.full(n_seen, 0.001),
+            me=np.full(n_seen, 0.01),
+        )
+        sl.meta['list_time'] = epoch
+        lists.append(sl)
+
+    mosaic = align.MosaicToRef(
+        ref, lists, dr_tol=[0.1, 0.1], dm_tol=None, outlier_tol=[None, None],
+        trans_class=transforms.PolyTransform, trans_args={'order': 1},
+        init_guess_mode='name', mag_trans=False,
+        motion_models=['Empty', 'Fixed', 'Linear'],
+        update_ref_orig=update_ref_orig, verbose=False,
+    )
+    mosaic.fit()
+
+    return mosaic, ref
+
+
+@pytest.mark.parametrize('update_ref_orig', [False, True, 'periter', 'atend'])
+def test_catalog_motion_reaches_output_only_when_held(update_ref_orig):
+    """
+    Plan item 9: catalog motion models reach the MosaicToRef output only
+    with update_ref_orig=False, or for frozen stars.
+    """
+    mosaic, ref = _motion_rule_mosaic(update_ref_orig)
+    tab = mosaic.ref_table
+    held = update_ref_orig is False
+    i_many = _row(tab, 'many')
+    i_once = _row(tab, 'once')
+    i_frozen = _row(tab, 'frozen')
+    i_unseen = _row(tab, 'unseen')
+
+    # Catalog values of a star, by name.
+    def cat(name, col):
+        return ref[col][_row(ref, name)]
+
+    # Detected in every list: the catalog vx, or a fit. The fit is not the
+    # catalog value, though the transformations absorb part of the motion,
+    # so it is not the true value either.
+    assert tab['n_detect'][i_many] == 4
+    assert tab['motion_model_used'][i_many] == 'Linear'
+    if held:
+        assert tab['vx'][i_many] == cat('many', 'vx')
+    else:
+        assert abs(tab['vx'][i_many] - cat('many', 'vx')) > 1e-3
+        assert tab['vx_err'][i_many] != cat('many', 'vx_err')
+
+    # Detected once: Fixed at the detection, unless the catalog is held.
+    if held:
+        assert tab['motion_model_used'][i_once] == 'Linear'
+        assert tab['vx'][i_once] == cat('once', 'vx')
+    else:
+        assert tab['motion_model_used'][i_once] == 'Fixed'
+        assert np.isnan(tab['vx'][i_once])
+
+    # Never detected, kept by keep_ref_orig: Empty, unless held.
+    assert tab['n_detect'][i_unseen] == 0
+    if held:
+        assert tab['motion_model_used'][i_unseen] == 'Linear'
+        assert tab['vx'][i_unseen] == cat('unseen', 'vx')
+    else:
+        assert tab['motion_model_used'][i_unseen] == 'Empty'
+        assert np.isnan(tab['x0'][i_unseen]) and np.isnan(tab['vx'][i_unseen])
+
+    # Frozen: the catalog motion in every mode, despite four detections of
+    # a faster motion.
+    assert tab['motion_model_used'][i_frozen] == 'Linear'
+    for col in ('x0', 'y0', 'vx', 'vy', 'vx_err'):
+        assert tab[col][i_frozen] == cat('frozen', col)
+
+    # motion_model_from_ref marks exactly the rows carrying catalog motion.
+    expected = np.asarray(tab['ref_orig'], dtype=bool) if held else np.zeros(len(tab), dtype=bool)
+    expected[i_frozen] = True
+    np.testing.assert_array_equal(np.asarray(tab['motion_model_from_ref']), expected)
+
+    return None
+
+
+@pytest.mark.parametrize('update_ref_orig', [False, True, 'periter', 'atend'])
+def test_held_orbit_with_few_epochs_is_demoted_unless_catalog_held(update_ref_orig):
+    """
+    An unfrozen Orbit star with catalog elements and too few epochs to fit
+    keeps its catalog orbit only under update_ref_orig=False; otherwise it
+    is demoted, with no catalog elements left.
+    """
+    mosaic, truth = _tiny_mosaic(update_ref_orig, fit_orbit=True, n_epochs=3, dr_tol=0.03)
+    tab = mosaic.ref_table
+    i_fit = _row(tab, 'orb_fit')
+    i_fix = _row(tab, 'orb_fixed')
+    elements = ('orb_P', 'orb_t0', 'orb_e', 'orb_i', 'orb_Omega', 'orb_omega')
+
+    assert tab['n_detect'][i_fit] == 3
+    fit_el = np.array([tab[name][i_fit] for name in elements])
+    if update_ref_orig is False:
+        assert tab['motion_model_used'][i_fit] == 'Orbit'
+        np.testing.assert_array_equal(fit_el, truth['orb_init'])
+        assert tab['motion_model_from_ref'][i_fit]
+    else:
+        assert tab['motion_model_used'][i_fit] == 'Linear'
+        assert np.all(np.isnan(fit_el))
+        assert not tab['motion_model_from_ref'][i_fit]
+
+    # The frozen orbit keeps its elements in every mode.
+    assert tab['motion_model_used'][i_fix] == 'Orbit'
+    np.testing.assert_array_equal(
+        np.array([tab[name][i_fix] for name in elements]), truth['orb_true'])
+    assert tab['motion_model_from_ref'][i_fix]
+
+    return None
+
+
+def test_selfref_marks_only_frozen_rows_from_ref():
+    """MosaicSelfRef refits every row, so only frozen rows come from the reference."""
+    ref, lists = _catalog_with_unseen_stars()
+
+    # Freeze one star in the reference list (the first list).
+    first = lists[0]
+    first['update_ref_motion'] = np.asarray(first['name']).astype(str) != 'c4'
+    for col in ('x0', 'y0'):
+        first[col] = np.array(first[col[0]])
+
+    mosaic = align.MosaicSelfRef(
+        lists, dr_tol=[0.1], dm_tol=None, outlier_tol=[None],
+        trans_class=transforms.PolyTransform, trans_args={'order': 1},
+        init_guess_mode='name', mag_trans=False,
+        motion_models=['Empty', 'Fixed', 'Linear'], verbose=False,
+    )
+    mosaic.fit()
+
+    names = np.asarray(mosaic.ref_table['name']).astype(str)
+    np.testing.assert_array_equal(
+        np.asarray(mosaic.ref_table['motion_model_from_ref']), names == 'c4')
 
     return None
 
