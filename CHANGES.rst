@@ -72,6 +72,25 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   ``motion_model_from_ref`` is True on the rows whose motion model is the
   input's (in ``MosaicSelfRef``, the frozen rows). ``fit_motion_models`` and
   ``update_ref_table_aggregates`` take a matching ``demote_held`` row mask.
+- The final re-match no longer drops detections silently. Every detection
+  left out is recorded in ``self.dropped_detections`` (list, row in the list,
+  name, transformed position and magnitude, and reason), and
+  ``ref_table.meta`` counts, per list, the matched, new and dropped
+  detections by reason (``final_n_matched``, ``final_n_new_unmatched``,
+  ``final_n_new_ambiguous``, ``final_n_dropped_unmatched``,
+  ``final_n_dropped_ambiguous``).
+- New options for unpaired detections on ``MosaicSelfRef`` and
+  ``MosaicToRef``: ``final_unmatched`` and ``final_ambiguous`` (``'drop'``,
+  the default, or ``'new_row'``) for the final re-match, and ``ambiguous``
+  (``'new_row'``, the default, or ``'drop'``) for the iterations. The
+  defaults reproduce earlier output. Final-pass rows are added list by list,
+  so a star seen in several lists gets one row; rows from ambiguous detections
+  are marked in the new column ``from_ambiguous``. ``ambiguous='drop'`` stops
+  ambiguous detections from becoming duplicate rows during the iterations.
+- ``match.match``, ``match.match_chi2`` and ``match.match_name_override``
+  take ``return_status=False``. With ``True`` they also return, per
+  catalog-1 star, ``'matched'``, ``'ambiguous'`` (a candidate passed the
+  tolerances but no match was kept) or ``'unmatched'``.
 
 Bug fixes
 ---------

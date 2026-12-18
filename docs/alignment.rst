@@ -170,6 +170,19 @@ Matching
    * - ``match_sigma_mag``
      - ``None``
      - ``'chi2'`` only. Magnitude scale, measured the same way.
+   * - ``ambiguous``
+     - ``'new_row'``
+     - In the iterations, whether an ambiguous detection becomes a new row
+       (``'new_row'``) or is left out of that pass (``'drop'``). See
+       :ref:`unpaired-detections`.
+   * - ``final_unmatched``
+     - ``'drop'``
+     - In the final re-match, whether a detection with no candidate is left
+       out and recorded (``'drop'``) or becomes a new row (``'new_row'``).
+   * - ``final_ambiguous``
+     - ``'drop'``
+     - The same for an ambiguous detection in the final re-match. New rows
+       from ambiguous detections are marked ``from_ambiguous``.
 
 The initial guess
 -----------------
@@ -481,6 +494,16 @@ column per input list -- and the collapsed per-star quantities: ``x0``, ``y0``,
 ``m0``, their ``_err`` counterparts, ``n_detect``, and the motion-model
 parameters with ``motion_model_used`` recording which model each star got.
 
+Other bookkeeping columns: ``motion_model_from_ref`` is True where a row's
+motion model is the input's rather than fit here (frozen rows, and in
+:class:`~flystar.align.MosaicToRef` every catalog row under
+``update_ref_orig=False``); ``from_ambiguous``, present with
+``final_ambiguous='new_row'``, marks rows made from ambiguous detections in
+the final re-match. ``self.dropped_detections`` lists the detections the final
+re-match left out, and ``self.removed_rows`` the rows removed for having no
+detections; ``ref_table.meta`` carries the counts of both (see
+:ref:`unpaired-detections` and ``keep_ref_orig``).
+
 ``self.trans_list`` holds the derived :class:`~flystar.transforms.Transform2D`
 objects, one per input list. If ``calc_trans_inverse=True`` was set,
 ``self.trans_list_inverse`` holds their inverses.
@@ -510,7 +533,82 @@ the tolerances is resolved.
     one a few hundredths of a magnitude nearer -- and each discarded star then
     becomes a duplicate reference row that makes the next star list ambiguous in
     turn, so one split seeds the next. Use it to reproduce alignments made
-    before ``'chi2'`` became the default.
+    before ``'chi2'`` became the default. ``ambiguous='drop'`` stops the
+    discarded stars from becoming rows (see :ref:`unpaired-detections`).
+
+.. _unpaired-detections:
+
+Unmatched and ambiguous detections
+----------------------------------
+
+Every detection that is not matched is one of two kinds, as
+:func:`~flystar.match.match` reports with ``return_status=True``:
+
+ambiguous
+    At least one reference row was a candidate inside ``dr_tol`` (and
+    ``dm_tol``), but the detection was matched to none: no candidate won by
+    ``dchi2_tol`` (``'chi2'``), its nearest candidate in position was not its
+    nearest in magnitude (``'legacy'``), or its candidate went to another
+    detection.
+unmatched
+    No reference row was a candidate.
+
+What happens to each depends on the stage and on three options:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 18 32 32
+
+   * - Detection
+     - Stage
+     - ``'new_row'``
+     - ``'drop'``
+   * - unmatched
+     - iterations
+     - Always: a new row. This is how stars missing from the reference are
+       found.
+     - Not available.
+   * - ambiguous
+     - iterations (``ambiguous``)
+     - Default. A new row, which may split an existing star into two rows.
+     - Left out of this pass. It can still match in a later pass.
+   * - unmatched
+     - final re-match (``final_unmatched``)
+     - A new row.
+     - Default. Left out and recorded.
+   * - ambiguous
+     - final re-match (``final_ambiguous``)
+     - A new row, with ``from_ambiguous`` True.
+     - Default. Left out and recorded.
+
+The defaults reproduce earlier versions. In the final re-match, new rows are
+added list by list, right after each list is matched, so a star seen in
+several lists gets one row that the later lists match, not one row per list.
+A new row starts at its detection's position, gets a unique name and a
+``name_key`` like any row added in the iterations, and is then fit with the
+rest: a row seen once comes out ``Fixed``.
+
+Nothing the final re-match leaves out goes unrecorded:
+
+- ``self.dropped_detections`` is a table with one row per detection left out:
+  ``list_index``, ``idx_in_list`` (its row in that star list), ``name``,
+  ``x``, ``y``, ``m`` (transformed into the reference frame) and ``reason``
+  (``'unmatched'`` or ``'ambiguous'``).
+- ``ref_table.meta`` holds one count per list for each outcome:
+  ``final_n_matched``, ``final_n_new_unmatched``, ``final_n_new_ambiguous``,
+  ``final_n_dropped_unmatched`` and ``final_n_dropped_ambiguous``. For every
+  list they add up to its number of detections.
+
+.. code-block:: python
+
+    msc.fit()
+    dropped = msc.dropped_detections
+    print(np.unique(dropped['reason'], return_counts=True))  # left out, by reason
+    print(msc.ref_table.meta['final_n_dropped_ambiguous'])   # per list
+
+A large ``final_n_dropped_ambiguous`` means many detections sit near more than
+one reference row, often because earlier passes split stars into several rows;
+``ambiguous='drop'`` in the iterations prevents those splits.
 
 The initial guess for the first transformation comes from
 ``init_guess_mode='miracle'`` (:func:`~flystar.match.miracle_match_briteN`,

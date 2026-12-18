@@ -309,7 +309,7 @@ A `motion_model_input` column in the catalog is a request to the fit (a ceiling)
 - Two close stars, so that one detection is ambiguous. By default it is dropped in the final pass and recorded with reason `ambiguous`. With `final_ambiguous='new_row'` it becomes a row with `from_ambiguous` True.
 - A star that is absent from the reference and detected only in the final pass, in two lists. With `final_unmatched='new_row'` it is one row with `n_detect = 2`, not two rows. With `'drop'` it is recorded twice as `unmatched`.
 - New rows from the final pass have unique names (item 6) and a `name_key`.
-- With `ambiguous='drop'` in the loop, the item 6 case (a detection added in two iterations) no longer makes a second row.
+- With `ambiguous='drop'` in the loop, an ambiguous detection no longer makes a row. (As built: the test uses a detection midway between two reference rows. The item 6 test case is not ambiguous: its second row comes from a detection beyond `dr_tol`, which is unmatched, so `ambiguous='drop'` does not change it.)
 - The recorded counts agree with `n_detect`.
 - With all options at their defaults, the output is identical to today's.
 

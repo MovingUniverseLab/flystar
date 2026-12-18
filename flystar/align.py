@@ -121,6 +121,9 @@ class MosaicSelfRef(object):
             name_match=False,
             name_match_dr_tol=None,
             name_match_exclude=('star',),
+            ambiguous='new_row',
+            final_unmatched='drop',
+            final_ambiguous='drop',
             # Transformation parameters
             trans_class=transforms.PolyTransform,
             trans_args={'order': 1},
@@ -244,6 +247,29 @@ class MosaicSelfRef(object):
         name_match_exclude : tuple of str, optional
             Name prefixes that mark a star as anonymous, by default
             ('star',).
+        ambiguous : {'new_row', 'drop'}, optional
+            What the iterations do with an ambiguous detection: one that had
+            a reference candidate inside dr_tol (and dm_tol), but was matched
+            to none, because no candidate won clearly or its candidate went
+            to another detection (see the status of :func:`match.match`).
+            'new_row' (default, the earlier behavior) adds it as a new row,
+            like an unmatched detection; such rows can duplicate an existing
+            star. 'drop' leaves it out of this list's rows for the iteration.
+            Unmatched detections, with no candidate, always become new rows
+            in the iterations: that is how stars missing from the reference
+            are found.
+        final_unmatched : {'drop', 'new_row'}, optional
+            What the final re-match (:meth:`match_lists`) does with a
+            detection that has no reference candidate. 'drop' (default, the
+            earlier behavior) leaves it out of the output and records it in
+            ``self.dropped_detections``. 'new_row' adds a row for it, right
+            after its list is matched, so later lists can match the same
+            star to that row: a star found in several lists gets one row.
+        final_ambiguous : {'drop', 'new_row'}, optional
+            The same for an ambiguous detection in the final re-match. 'drop'
+            (default) records it in ``self.dropped_detections``; 'new_row'
+            adds a row for it and marks it in the boolean column
+            ``from_ambiguous``, since such a row may split an existing star.
         trans_class : transforms.Transform2D object (or subclass), optional
             The transform class that will be used to when deriving the optimal
             transformation parameters between each list and the reference list, by default transforms.PolyTransform.
@@ -383,12 +409,15 @@ class MosaicSelfRef(object):
             cleanup that removes rows with no detections, after each
             iteration and after the final pass.
 
-                False -- remove them like any other row (today's behavior).
-                'footprint' -- keep those whose reference position falls
-                    inside the lists' footprint: the union of the convex
-                    hulls of each list's detections, transformed into the
-                    reference frame. Rows outside every list are removed.
-                True -- keep all of them.
+            False
+                Remove them like any other row (the earlier behavior).
+            'footprint'
+                Keep those whose reference position falls inside the lists'
+                footprint: the union of the convex hulls of each list's
+                detections, transformed into the reference frame. Rows
+                outside every list are removed.
+            True
+                Keep all of them.
 
             During the iterations a kept row with no detections gets its
             reference-list values back (position, magnitude and motion
@@ -576,6 +605,17 @@ class MosaicSelfRef(object):
         self.name_match = name_match if name_match else False
         self.name_match_dr_tol = name_match_dr_tol
         self.name_match_exclude = tuple(name_match_exclude)
+
+        # What happens to unmatched and ambiguous detections.
+        for opt_name, opt_val in (('ambiguous', ambiguous),
+                                  ('final_unmatched', final_unmatched),
+                                  ('final_ambiguous', final_ambiguous)):
+            if opt_val not in ('new_row', 'drop'):
+                raise ValueError(f"{opt_name} must be 'new_row' or 'drop', "
+                                 f"got {opt_val!r}")
+        self.ambiguous = ambiguous
+        self.final_unmatched = final_unmatched
+        self.final_ambiguous = final_ambiguous
 
         # Organize motion models into a list of MotionModel classes, sorted by increasing number of parameters.
         self.motion_models = motion_model.organize_motion_models(motion_models)
@@ -836,6 +876,9 @@ class MosaicSelfRef(object):
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
             'keep_ref_orig': self.keep_ref_orig,
+            'ambiguous': self.ambiguous,
+            'final_unmatched': self.final_unmatched,
+            'final_ambiguous': self.final_ambiguous,
             'iter_callback': self.iter_callback,
             'save_path': self.save_path,
             'prefix_name': self.prefix_name,
@@ -1434,7 +1477,7 @@ class MosaicSelfRef(object):
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
                 # Original reference rows win among same-name candidates.
                 _prefer = self.name_prefer_mask()
-            idx_lis, idx_ref, dr, dm = match.match(
+            match_out = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 ref_list['x'], ref_list['y'], ref_list['m'],
                 dr_tol=dr_tol, dm_tol=dm_tol, workers=match_workers, verbose=self.verbose,
@@ -1446,7 +1489,17 @@ class MosaicSelfRef(object):
                 name_dr_tol=self.name_match_dr_tol[nn] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
+                return_status=(self.ambiguous == 'drop'),
             )
+
+            idx_lis, idx_ref, dr, dm = match_out[:4]
+
+            # With ambiguous='drop', ambiguous detections get no new row.
+            idx_lis_skip = None
+            if self.ambiguous == 'drop':
+                idx_lis_skip = np.flatnonzero(match_out[4] == 'ambiguous')
+                if self.verbose > 1:
+                    print(f'    Not adding {len(idx_lis_skip):d} ambiguous detections as new rows.')
 
             if self.verbose > 1:
                 print( '  Match 2: After trans, found ', len(idx_lis), ' matches out of ', len(star_list_T),
@@ -1458,7 +1511,8 @@ class MosaicSelfRef(object):
                 plots.trans_positions(ref_list, ref_list[idx_ref], star_list_T, star_list_T[idx_lis], save_path=plot_path, show_plot=False)
 
             ### Update the observed (but transformed) values in the reference table.
-            self.update_ref_table_from_list(star_list, star_list_T, ii, idx_ref, idx_lis, idx2)
+            self.update_ref_table_from_list(star_list, star_list_T, ii, idx_ref, idx_lis, idx2,
+                                            idx_lis_skip=idx_lis_skip)
 
             ### Update the "average" values to be used as the reference frame for the next list.
             #   "Last" means the last list visited, not the highest index.
@@ -2287,8 +2341,11 @@ class MosaicSelfRef(object):
 
         return list_order
 
-    def update_ref_table_from_list(self, star_list, star_list_T, ii, idx_ref, idx_lis, idx_ref_in_trans):
+    def update_ref_table_from_list(self, star_list, star_list_T, ii, idx_ref, idx_lis, idx_ref_in_trans,
+                                   idx_lis_skip=None):
         """
+        Copy one list's matches into the reference table and add its new stars.
+
         Parameters
         ----------
         star_list : StarList
@@ -2308,6 +2365,11 @@ class MosaicSelfRef(object):
 
         idx_ref_in_trans : np.array dtype=int
             The indices in the reference table (self.ref_table).
+
+        idx_lis_skip : np.array dtype=int, optional
+            Unmatched starlist indices that must not become new rows (the
+            ambiguous detections, with ambiguous='drop'). By default None
+            (every unmatched detection becomes a new row).
 
         Returns
         -------
@@ -2346,10 +2408,46 @@ class MosaicSelfRef(object):
         self.ref_table['used_in_trans'][idx_ref_in_trans, ii] = True
 
         ### Add the unmatched stars and grow the size of the reference table.
+        # Skipped detections count as "not new", like the matched ones.
+        idx_not_new = np.asarray(idx_lis, dtype=int)
+        if idx_lis_skip is not None:
+            idx_not_new = np.concatenate([idx_not_new, np.asarray(idx_lis_skip, dtype=int)])
+        self.add_new_rows(star_list, star_list_T, ii, idx_not_new)
+
+        return
+
+    def add_new_rows(self, star_list, star_list_T, ii, idx_not_new):
+        """
+        Add a reference-table row for each detection of one list not listed.
+
+        Parameters
+        ----------
+        star_list : StarList
+            The original star list.
+        star_list_T : StarList
+            The same list transformed into the reference frame.
+        ii : int
+            The list's index (its column in the reference table).
+        idx_not_new : np.array dtype=int
+            Starlist indices that do NOT get a new row (matched, or skipped).
+
+        Returns
+        -------
+        idx_lis_new : np.array dtype=int
+            Starlist indices of the detections given new rows.
+        idx_ref_new : np.array dtype=int
+            Their new rows in self.ref_table.
+
+        Notes
+        -----
+        A new row starts at its detection's transformed position, gets a
+        unique name (see update_old_and_new_names) and a 'name_key', and is
+        used in later transformations only if use_ref_new is True.
+        """
         self.ref_table, idx_lis_new, idx_ref_new = add_rows_for_new_stars(
             self.ref_table,
             star_list,
-            idx_lis,
+            idx_not_new,
             # motion_model_name=self.motion_model_for_new_star.name
             motion_model_name=self.motion_models[-1].name,
             fixed_params_dict=self.fixed_params_dict
@@ -2377,7 +2475,7 @@ class MosaicSelfRef(object):
             else:
                 self.ref_table['use_in_trans'][idx_ref_new] = False
 
-        return
+        return idx_lis_new, idx_ref_new
 
     def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None, processes=1, chunksize=None,
                                     mp_star_threshold=100_000, demote_held=None):
@@ -2761,9 +2859,45 @@ class MosaicSelfRef(object):
         Returns
         -------
         None
+
+        Notes
+        -----
+        Each detection is matched, ambiguous or unmatched (see the status of
+        :func:`match.match`). final_unmatched and final_ambiguous decide what
+        happens to the last two:
+
+        'drop'
+            The detection is left out and recorded in
+            ``self.dropped_detections``, a Table with one row per dropped
+            detection: 'list_index', 'idx_in_list', 'name', 'x', 'y', 'm'
+            (transformed into the reference frame) and 'reason'
+            ('unmatched' or 'ambiguous').
+        'new_row'
+            The detection gets a new row right after its list is matched,
+            before the next list is, so a later list can match the same star
+            to that row. A new row starts Fixed at the detection's position;
+            the aggregate step after this method fits it like any other row.
+            Rows from ambiguous detections have 'from_ambiguous' True (the
+            column exists when final_ambiguous='new_row').
+
+        ``ref_table.meta`` gets one count per list for each outcome:
+        'final_n_matched', 'final_n_new_unmatched', 'final_n_new_ambiguous',
+        'final_n_dropped_unmatched' and 'final_n_dropped_ambiguous'.
         """
         # Ensure name_key exists (match_lists may be called without a prior align).
         self.setup_name_keys()
+
+        # Which kinds of unpaired detection become new rows.
+        make_rows = {'unmatched': self.final_unmatched == 'new_row',
+                     'ambiguous': self.final_ambiguous == 'new_row'}
+        if make_rows['ambiguous'] and ('from_ambiguous' not in self.ref_table.colnames):
+            self.ref_table['from_ambiguous'] = np.zeros(len(self.ref_table), dtype=bool)
+
+        # Start the record of what this match leaves out or adds.
+        dropped = {key: [] for key in ('list_index', 'idx_in_list', 'name', 'x', 'y', 'm', 'reason')}
+        counts = {key: [] for key in ('final_n_matched', 'final_n_new_unmatched', 'final_n_new_ambiguous',
+                                      'final_n_dropped_unmatched', 'final_n_dropped_ambiguous')}
+
         for ii in range(self.N_lists):
             # Apply the XY transformation to a new copy of the starlist and
             # do one final match between the two (now transformed) lists.
@@ -2783,7 +2917,7 @@ class MosaicSelfRef(object):
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
                 # Original reference rows win among same-name candidates.
                 _prefer = self.name_prefer_mask()
-            idx_lis, idx_ref, dr, dm = match.match(
+            idx_lis, idx_ref, dr, dm, status = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 xref, yref, mref,
                 dr_tol=dr_tol, dm_tol=dm_tol, workers=workers,
@@ -2796,6 +2930,7 @@ class MosaicSelfRef(object):
                 name_dr_tol=self.name_match_dr_tol[-1] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
+                return_status=True,
             )
 
             if self.verbose > 0:
@@ -2804,7 +2939,53 @@ class MosaicSelfRef(object):
 
             copy_over_values(self.ref_table, self.star_lists[ii], star_list_T, ii, idx_ref, idx_lis)
 
-        return
+            # Unpaired detections that get a row now, so the later lists can
+            # match the same star to it.
+            is_new = np.zeros(len(status), dtype=bool)
+            for reason, on in make_rows.items():
+                if on:
+                    is_new |= (status == reason)
+            if np.any(is_new):
+                idx_lis_new, idx_ref_new = self.add_new_rows(
+                    self.star_lists[ii], star_list_T, ii, np.flatnonzero(~is_new))
+
+                # Start Fixed at the detection, so predict_positions puts the
+                # row there for the next list.
+                if 'motion_model_used' in self.ref_table.colnames:
+                    self.ref_table['motion_model_used'][idx_ref_new] = 'Fixed'
+                if 'n_params' in self.ref_table.colnames:
+                    self.ref_table['n_params'][idx_ref_new] = motion_model.Fixed.n_params
+
+                # Mark the rows that may split an existing star.
+                if 'from_ambiguous' in self.ref_table.colnames:
+                    self.ref_table['from_ambiguous'][idx_ref_new] = (status[idx_lis_new] == 'ambiguous')
+
+            # Record the detections left out.
+            idx_drop = np.flatnonzero((status != 'matched') & ~is_new)
+            dropped['list_index'].append(np.full(len(idx_drop), ii, dtype=int))
+            dropped['idx_in_list'].append(idx_drop)
+            dropped['name'].append(np.asarray(star_list_T['name']).astype(str)[idx_drop])
+            for col in ('x', 'y', 'm'):
+                dropped[col].append(np.asarray(star_list_T[col], dtype=float)[idx_drop])
+            dropped['reason'].append(status[idx_drop])
+
+            # Count each outcome for this list.
+            counts['final_n_matched'].append(len(idx_lis))
+            for reason in ('unmatched', 'ambiguous'):
+                counts[f'final_n_new_{reason}'].append(int(np.count_nonzero(is_new & (status == reason))))
+                counts[f'final_n_dropped_{reason}'].append(int(np.count_nonzero(~is_new & (status == reason))))
+
+            if self.verbose > 0:
+                print(f'    Final match, list {ii:d}: new rows {np.count_nonzero(is_new):d}, '
+                      f'dropped {len(idx_drop):d} (unmatched or ambiguous)')
+
+        # Keep the drop record on the object and the counts in meta.
+        self.dropped_detections = Table({key: np.concatenate(vals) if len(vals) > 0 else np.zeros(0)
+                                         for key, vals in dropped.items()})
+        for key, vals in counts.items():
+            self.ref_table.meta[key] = vals
+
+        return None
 
     def get_ref_list_from_table(self, epoch, processes=1, chunksize=None):
         """
@@ -3384,6 +3565,9 @@ class MosaicToRef(MosaicSelfRef):
         name_match=False,
         name_match_dr_tol=None,
         name_match_exclude=('star',),
+        ambiguous='new_row',
+        final_unmatched='drop',
+        final_ambiguous='drop',
         # Reference behavior (MosiacToRef specific)
         use_ref_new=False,
         update_ref_orig=False,
@@ -3521,6 +3705,29 @@ class MosaicToRef(MosaicSelfRef):
         name_match_exclude : tuple of str, optional
             Name prefixes that mark a star as anonymous, by default
             ('star',).
+        ambiguous : {'new_row', 'drop'}, optional
+            What the iterations do with an ambiguous detection: one that had
+            a reference candidate inside dr_tol (and dm_tol), but was matched
+            to none, because no candidate won clearly or its candidate went
+            to another detection (see :class:`MosaicSelfRef`).
+            'new_row' (default, the earlier behavior) adds it as a new row,
+            like an unmatched detection; such rows can duplicate an existing
+            star. 'drop' leaves it out of this list's rows for the iteration.
+            Unmatched detections, with no candidate, always become new rows
+            in the iterations: that is how stars missing from the reference
+            are found.
+        final_unmatched : {'drop', 'new_row'}, optional
+            What the final re-match (:meth:`match_lists`) does with a
+            detection that has no reference candidate. 'drop' (default, the
+            earlier behavior) leaves it out of the output and records it in
+            ``self.dropped_detections``. 'new_row' adds a row for it, right
+            after its list is matched, so later lists can match the same
+            star to that row: a star found in several lists gets one row.
+        final_ambiguous : {'drop', 'new_row'}, optional
+            The same for an ambiguous detection in the final re-match. 'drop'
+            (default) records it in ``self.dropped_detections``; 'new_row'
+            adds a row for it and marks it in the boolean column
+            ``from_ambiguous``, since such a row may split an existing star.
 
         use_ref_new : boolean, optional
             Each pass, new stars are matched and added to the ref_table. However, we don't
@@ -3562,13 +3769,16 @@ class MosaicToRef(MosaicSelfRef):
             removes rows with no detections, after each iteration and after
             the final pass.
 
-                False -- remove them like any other row.
-                'footprint' -- keep those whose catalog position falls inside
-                    the lists' footprint: the union of the convex hulls of
-                    each list's detections, transformed into the reference
-                    frame. Catalog stars outside every list are removed.
-                True -- keep all of them, including catalog stars that no
-                    list covers.
+            False
+                Remove them like any other row.
+            'footprint'
+                Keep those whose catalog position falls inside the lists'
+                footprint: the union of the convex hulls of each list's
+                detections, transformed into the reference frame. Catalog
+                stars outside every list are removed.
+            True
+                Keep all of them, including catalog stars that no list
+                covers.
 
             During the iterations a kept row with no detections gets its
             catalog values back (position, magnitude and motion model), so
@@ -3861,6 +4071,9 @@ class MosaicToRef(MosaicSelfRef):
             name_match=name_match,
             name_match_dr_tol=name_match_dr_tol,
             name_match_exclude=name_match_exclude,
+            ambiguous=ambiguous,
+            final_unmatched=final_unmatched,
+            final_ambiguous=final_ambiguous,
             # Transformation parameters
             trans_class=trans_class,
             trans_args=trans_args,
@@ -4069,6 +4282,9 @@ class MosaicToRef(MosaicSelfRef):
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
             'keep_ref_orig': self.keep_ref_orig,
+            'ambiguous': self.ambiguous,
+            'final_unmatched': self.final_unmatched,
+            'final_ambiguous': self.final_ambiguous,
             'iter_callback': self.iter_callback,
             'save_path': self.save_path,
             'prefix_name': self.prefix_name,

@@ -3353,3 +3353,266 @@ def test_refit_from_one_epoch_drops_stale_motion():
     assert len(tab) == n, f'{len(tab)} reference rows for {n} stars: stars were split'
     assert np.all(n_detect == len(times)), \
         f'{np.count_nonzero(n_detect < len(times))} stars missed at least one epoch'
+
+
+def _ambiguous_star_lists(seed=5):
+    """
+    Starlists in which one detection is ambiguous between two reference rows.
+
+    Parameters
+    ----------
+    seed : int, optional
+        Random seed for the anchor stars.
+
+    Returns
+    -------
+    lists : list of StarList
+        Four lists. List 0 (the reference) has stars 'A' and 'B', 0.08
+        apart in x. Lists 1-3 see neither, only 'X' midway between them,
+        so with dr_tol=0.1 'X' is equally close to both. Lists 1 and 2
+        also see 'N', which no other list has.
+    """
+    rng = np.random.default_rng(seed)
+    n = 30
+
+    # Anchor stars, well separated, seen in every list.
+    x0 = rng.uniform(20, 180, n)
+    y0 = rng.uniform(20, 180, n)
+    m0 = rng.uniform(13, 18, n)
+    names = [f'irs{i:02d}' for i in range(n)]
+
+    lists = []
+    for ee in range(4):
+        x, y, m, nm = list(x0), list(y0), list(m0), list(names)
+
+        # The reference list has the pair; the others the star between.
+        if ee == 0:
+            extra = [('A', 100.0), ('B', 100.08)]
+        else:
+            extra = [('X', 100.04)]
+
+        # 'N' only in lists 1 and 2.
+        if ee in (1, 2):
+            extra.append(('N', 60.0))
+
+        for name, xx in extra:
+            x.append(xx)
+            y.append(100.0)
+            m.append(15.0)
+            nm.append(name)
+
+        n_here = len(x)
+        sl = starlists.StarList(name=nm, x=np.array(x), y=np.array(y),
+                                m=np.array(m), xe=np.full(n_here, 0.01),
+                                ye=np.full(n_here, 0.01),
+                                me=np.full(n_here, 0.01))
+        sl.meta['list_time'] = 2020.0 + ee
+        lists.append(sl)
+
+    return lists
+
+
+def _fit_ambiguous(**kwargs):
+    """
+    Fit _ambiguous_star_lists with MosaicSelfRef and the given options.
+
+    Parameters
+    ----------
+    **kwargs
+        Extra MosaicSelfRef arguments (ambiguous, final_ambiguous, ...).
+
+    Returns
+    -------
+    msc : MosaicSelfRef
+        The fitted mosaic.
+    """
+    lists = _ambiguous_star_lists()
+    msc = align.MosaicSelfRef([sl.copy() for sl in lists], ref_index=0,
+                              dr_tol=[0.1, 0.1], dm_tol=None,
+                              outlier_tol=[None, None], motion_models=['Fixed'],
+                              init_guess_mode='name', match_sigma_pos=0.01,
+                              verbose=0, **kwargs)
+    msc.fit()
+
+    return msc
+
+
+def _rows_named(tab, plain):
+    """Rows of ``tab`` whose name is ``plain`` or ends in ``_<plain>``."""
+    names = np.char.strip(np.asarray(tab['name']).astype(str))
+    hits = [ii for ii, nm in enumerate(names)
+            if nm == plain or nm.endswith('_' + plain)]
+    return hits
+
+
+def _check_final_counts(msc):
+    """Every detection is matched, a new row, or recorded as dropped."""
+    meta = msc.ref_table.meta
+    for ii, sl in enumerate(msc.star_lists):
+        n_out = (meta['final_n_matched'][ii] + meta['final_n_new_unmatched'][ii]
+                 + meta['final_n_new_ambiguous'][ii])
+        n_drop = meta['final_n_dropped_unmatched'][ii] + meta['final_n_dropped_ambiguous'][ii]
+        assert n_out + n_drop == len(sl)
+        assert n_drop == np.count_nonzero(msc.dropped_detections['list_index'] == ii)
+
+        # Every kept detection is in the table, in this list's column.
+        assert np.count_nonzero(np.isfinite(msc.ref_table['x'][:, ii])) == n_out
+
+    n_kept = sum(meta['final_n_matched']) + sum(meta['final_n_new_unmatched']) \
+        + sum(meta['final_n_new_ambiguous'])
+    assert np.sum(msc.ref_table['n_detect']) == n_kept
+
+    return None
+
+
+def test_match_return_status():
+    """match.match(return_status=True) labels each catalog-1 star."""
+    from flystar import match
+
+    # 0 matches cleanly; 1 and 2 sit near the same catalog-2 star; 3 has
+    # nothing near it.
+    x1 = np.array([0.0, 10.0, 10.05, 50.0])
+    y1 = np.zeros(4)
+    m1 = np.array([15.0, 16.0, 16.0, 17.0])
+    x2 = np.array([0.01, 10.02, 30.0])
+    y2 = np.zeros(3)
+    m2 = np.array([15.0, 16.0, 18.0])
+
+    # chi2: both claimants of catalog-2 star 1 lose the margin.
+    out = match.match(x1, y1, m1, x2, y2, m2, dr_tol=0.2, verbose=False,
+                      sigma_pos=0.01, sigma_mag=0.1, return_status=True)
+    assert len(out) == 5
+    np.testing.assert_array_equal(out[4], ['matched', 'ambiguous', 'ambiguous', 'unmatched'])
+
+    # legacy: the nearer claimant wins the duplicate; the other is ambiguous.
+    out = match.match(x1, y1, m1, x2, y2, m2, dr_tol=0.2, verbose=False,
+                      matching='legacy', return_status=True)
+    np.testing.assert_array_equal(out[0], [0, 1])
+    np.testing.assert_array_equal(out[4], ['matched', 'matched', 'ambiguous', 'unmatched'])
+
+    # Name override: a name pair is matched; the rest are positional.
+    out = match.match(x1, y1, m1, x2, y2, m2, dr_tol=0.2, verbose=False,
+                      names1=['a', 'b', 'c', 'd'], names2=['a', 'x', 'd'],
+                      name_dr_tol=100.0, return_status=True)
+    np.testing.assert_array_equal(out[4], ['matched', 'ambiguous', 'ambiguous', 'matched'])
+
+    # The default return is unchanged.
+    assert len(match.match(x1, y1, m1, x2, y2, m2, dr_tol=0.2, verbose=False)) == 4
+
+    return None
+
+
+def test_loop_ambiguous_new_row_splits_star_by_default():
+    """
+    By default the loop adds the ambiguous detection as a row; the final
+    pass then matches it there. With ambiguous='drop' there is no such row.
+    """
+    msc = _fit_ambiguous()
+    tab = msc.ref_table
+    rows_x = _rows_named(tab, 'X')
+    assert len(rows_x) == 1
+    assert tab['n_detect'][rows_x[0]] == 3
+    assert 'from_ambiguous' not in tab.colnames
+    _check_final_counts(msc)
+
+    # With 'drop', 'X' gets no row, and the final pass drops it three times.
+    msc = _fit_ambiguous(ambiguous='drop')
+    tab = msc.ref_table
+    assert _rows_named(tab, 'X') == []
+    dropped = msc.dropped_detections
+    is_x = dropped['name'] == 'X'
+    assert np.count_nonzero(is_x) == 3
+    assert np.all(dropped['reason'][is_x] == 'ambiguous')
+    np.testing.assert_array_equal(np.sort(dropped['list_index'][is_x]), [1, 2, 3])
+    assert msc.ref_table.meta['final_n_dropped_ambiguous'] == [0, 1, 1, 1]
+    _check_final_counts(msc)
+
+    return None
+
+
+def test_final_ambiguous_new_row_makes_one_marked_row():
+    """
+    final_ambiguous='new_row' gives the ambiguous star one row, made from
+    list 1 and matched by lists 2 and 3, marked from_ambiguous.
+    """
+    msc = _fit_ambiguous(ambiguous='drop', final_ambiguous='new_row')
+    tab = msc.ref_table
+    rows_x = _rows_named(tab, 'X')
+    assert len(rows_x) == 1
+    row = rows_x[0]
+    assert tab['n_detect'][row] == 3
+    assert tab['from_ambiguous'][row]
+    assert np.count_nonzero(tab['from_ambiguous']) == 1
+    assert tab['name'][row].strip() == '1_X'
+
+    # Only list 1 made a row; nothing is recorded as dropped for 'X'.
+    meta = tab.meta
+    assert meta['final_n_new_ambiguous'] == [0, 1, 0, 0]
+    assert not np.any(msc.dropped_detections['name'] == 'X')
+    _check_final_counts(msc)
+
+    # A and B, the two reference stars, are untouched.
+    for name in ('A', 'B'):
+        assert tab['n_detect'][_rows_named(tab, name)[0]] == 1
+
+    return None
+
+
+@pytest.mark.parametrize('name_match', [False, 'override'])
+def test_final_unmatched_new_row_one_row_per_star(name_match):
+    """
+    A star missing from the reference at the final pass, seen in two
+    lists, becomes one row with final_unmatched='new_row', and two
+    'unmatched' records with 'drop'.
+    """
+    lists = _ambiguous_star_lists()
+    msc = align.MosaicSelfRef([sl.copy() for sl in lists], ref_index=0,
+                              dr_tol=[0.1], dm_tol=None, outlier_tol=[None],
+                              motion_models=['Fixed'], init_guess_mode='name',
+                              match_sigma_pos=0.01, name_match=name_match,
+                              name_match_dr_tol=0.05, verbose=0)
+    msc.fit()
+
+    # Take the loop's row for 'N' out, so the final pass meets 'N' unmatched.
+    tab = msc.ref_table
+    tab.remove_rows(_rows_named(tab, 'N'))
+    msc.reset_ref_values(exclude=['used_in_trans'])
+
+    # 'drop': two records, no row.
+    msc.match_lists(msc.dr_tol[-1], msc.dm_tol[-1])
+    dropped = msc.dropped_detections
+    is_n = dropped['name'] == 'N'
+    assert np.count_nonzero(is_n) == 2
+    assert np.all(dropped['reason'][is_n] == 'unmatched')
+    assert _rows_named(msc.ref_table, 'N') == []
+
+    # 'new_row': one row, detected in lists 1 and 2.
+    msc.reset_ref_values(exclude=['used_in_trans'])
+    msc.final_unmatched = 'new_row'
+    msc.match_lists(msc.dr_tol[-1], msc.dm_tol[-1])
+    tab = msc.ref_table
+    rows_n = _rows_named(tab, 'N')
+    assert len(rows_n) == 1
+    row = rows_n[0]
+    np.testing.assert_array_equal(np.isfinite(tab['x'][row]), [False, True, True, False])
+    assert tab.meta['final_n_new_unmatched'] == [0, 1, 0, 0]
+    assert not np.any(msc.dropped_detections['name'] == 'N')
+
+    # The new row has a unique name and, with name matching, a name_key.
+    names = np.asarray(tab['name']).astype(str).tolist()
+    assert len(set(names)) == len(names)
+    assert names[row].strip() == '1_N'
+    if name_match:
+        assert tab['name_key'][row] == 'N'
+
+    return None
+
+
+def test_unpaired_detection_options_reject_bad_values():
+    """ambiguous, final_unmatched and final_ambiguous take 'new_row' or 'drop'."""
+    lists = _ambiguous_star_lists()
+    for key in ('ambiguous', 'final_unmatched', 'final_ambiguous'):
+        with pytest.raises(ValueError, match=key):
+            align.MosaicSelfRef(lists, dr_tol=[0.1], **{key: 'keep'})
+
+    return None
