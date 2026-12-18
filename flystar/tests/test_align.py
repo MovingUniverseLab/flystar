@@ -3794,3 +3794,172 @@ def test_use_in_trans_and_w_combine():
             align.detection_weights(sl)
 
     return None
+
+
+def _still_and_moving_lists(n_epochs=6, seed=9):
+    """
+    Lists with noisy anchors, a star that never moves and one that does.
+
+    Parameters
+    ----------
+    n_epochs : int, optional
+        Number of yearly lists, by default 6.
+    seed : int, optional
+        Random seed for the anchors, by default 9.
+
+    Returns
+    -------
+    lists : list of StarList
+        'still' sits at (100, 100) exactly; 'mover' moves 0.01 per year in
+        x; 30 anchors scatter by 0.002.
+    """
+    rng = np.random.default_rng(seed)
+    n = 30
+    x0 = rng.uniform(20, 180, n)
+    y0 = rng.uniform(20, 180, n)
+    m0 = rng.uniform(13, 18, n)
+    names = [f'irs{i:02d}' for i in range(n)] + ['still', 'mover']
+
+    lists = []
+    for ee in range(n_epochs):
+        x = np.concatenate([x0 + rng.normal(0, 0.002, n),
+                            [100.0, 60.0 + 0.01 * ee]])
+        y = np.concatenate([y0 + rng.normal(0, 0.002, n), [100.0, 60.0]])
+        m = np.concatenate([m0, [15.0, 15.0]])
+        n_here = len(x)
+        sl = starlists.StarList(name=names, x=x, y=y, m=m, xe=np.full(n_here, 0.002),
+                                ye=np.full(n_here, 0.002), me=np.full(n_here, 0.01))
+        sl.meta['list_time'] = 2010.0 + ee
+        lists.append(sl)
+
+    return lists
+
+
+def _fit_selection(monkeypatch, **kwargs):
+    """
+    Fit _still_and_moving_lists with MosaicSelfRef, recording the
+    comparisons and 'still' after every aggregate update.
+
+    Parameters
+    ----------
+    monkeypatch : pytest fixture
+        Used to wrap the methods.
+    **kwargs
+        Extra MosaicSelfRef arguments.
+
+    Returns
+    -------
+    msc : MosaicSelfRef
+        The fitted mosaic.
+    record : dict
+        'n_compare': BIC comparisons run; 'still': the model of 'still'
+        after each update_ref_table_aggregates call.
+    """
+    from flystar.startables import StarTable
+    record = {'n_compare': 0, 'still': []}
+
+    # Count the comparisons.
+    orig_select = StarTable._select_models_by_bic
+    def counting_select(self, *args, **kw):
+        record['n_compare'] += 1
+        return orig_select(self, *args, **kw)
+    monkeypatch.setattr(StarTable, '_select_models_by_bic', counting_select)
+
+    # Record 'still' after every aggregate update.
+    orig_update = align.MosaicSelfRef.update_ref_table_aggregates
+    def recording_update(self, *args, **kw):
+        out = orig_update(self, *args, **kw)
+        names = np.asarray(self.ref_table['name']).astype(str)
+        still_model = self.ref_table['motion_model_used'][names == 'still'][0]
+        record['still'].append(str(still_model))
+        return out
+    monkeypatch.setattr(align.MosaicSelfRef, 'update_ref_table_aggregates',
+                        recording_update)
+
+    msc = align.MosaicSelfRef(_still_and_moving_lists(), dr_tol=[0.05, 0.05],
+                              dm_tol=None, outlier_tol=[None, None],
+                              motion_models=['Fixed', 'Linear'], init_guess_mode='name',
+                              verbose=0, **kwargs)
+    msc.fit()
+
+    return msc, record
+
+
+@pytest.mark.parametrize('at, n_expected', [('iteration', 3), ('final', 1)])
+def test_bic_runs_only_at_selection_points(monkeypatch, at, n_expected):
+    """Comparisons: iters + 1 with 'iteration', 1 with 'final'."""
+    msc, record = _fit_selection(monkeypatch, model_selection='bic',
+                                 model_selection_at=at)
+    assert record['n_compare'] == n_expected
+
+    # Either way the output models are the BIC choices.
+    tab = msc.ref_table
+    assert tab['motion_model_used'][_row(tab, 'still')] == 'Fixed'
+    assert tab['motion_model_used'][_row(tab, 'mover')] == 'Linear'
+    assert tab['motion_model_selected'][_row(tab, 'mover')] == 'Linear'
+
+    return None
+
+
+def test_bic_choice_is_a_ceiling_between_selection_points(monkeypatch):
+    """
+    With 'iteration', 'still' stays Fixed through the second iteration's
+    per-list fits; with 'final', the count rule makes it Linear there.
+    """
+    n_lists = 6
+
+    # Updates n_lists .. 2 n_lists - 2 are the second iteration's per-list
+    # fits, after the first selection point (update n_lists - 1).
+    _, record = _fit_selection(monkeypatch, model_selection='bic',
+                               model_selection_at='iteration')
+    assert record['still'][n_lists - 1] == 'Fixed'
+    assert set(record['still'][n_lists:2 * n_lists - 1]) == {'Fixed'}
+
+    _, record = _fit_selection(monkeypatch, model_selection='bic',
+                               model_selection_at='final')
+    assert 'Linear' in record['still'][n_lists:2 * n_lists - 1]
+
+    # The count rule alone gives Linear in the output.
+    msc, _ = _fit_selection(monkeypatch)
+    assert msc.ref_table['motion_model_used'][_row(msc.ref_table, 'still')] == 'Linear'
+    assert 'motion_model_selected' not in msc.ref_table.colnames
+
+    return None
+
+
+def test_bootstrap_reuses_the_selection(monkeypatch):
+    """The bootstrap compares no models; each draw keeps the selected model."""
+    from flystar.startables import StarTable
+    msc, record = _fit_selection(monkeypatch, model_selection='bic')
+    n_before = record['n_compare']
+
+    # Check every bootstrap fit keeps its requested (selected) model.
+    orig_fit = StarTable.fit_motion_models
+    kept = []
+    def checking_fit(self, *args, **kw):
+        out = orig_fit(self, *args, **kw)
+        if 'motion_model_input' in self.colnames:
+            used = np.asarray(self['motion_model_used']).astype(str)
+            requested = np.asarray(self['motion_model_input']).astype(str)
+            kept.append(np.array_equal(used, requested))
+        return out
+    monkeypatch.setattr(StarTable, 'fit_motion_models', checking_fit)
+
+    msc.calc_bootstrap_errors(n_boot=5, calc_vel_in_bootstrap=True, verbose=False)
+    assert record['n_compare'] == n_before
+    assert len(kept) >= 5 and all(kept)
+
+    return None
+
+
+def test_selection_options_reject_bad_values():
+    """model_selection, model_selection_at, min_epochs and min_baseline are checked."""
+    lists = _still_and_moving_lists()
+    bad = [{'model_selection': 'aic'}, {'model_selection_at': 'list'},
+           {'min_epochs': {'Fixed': 2}}, {'min_baseline': {'Linera': 1.0}},
+           {'min_baseline': 1.0}]
+    for kwargs in bad:
+        with pytest.raises(ValueError):
+            align.MosaicSelfRef(lists, dr_tol=[0.05], **kwargs)
+
+    return None

@@ -142,6 +142,10 @@ class MosaicSelfRef(object):
             fixed_params_dict=None,
             vel_weights='var',
             absolute_sigma=True,
+            min_epochs=None,
+            min_baseline=None,
+            model_selection='count',
+            model_selection_at='iteration',
             # Advanced options
             inherit_n_detect=True,
             keep_ref_orig=False,
@@ -388,6 +392,38 @@ class MosaicSelfRef(object):
         vel_weights : str, optional
             Either 'var' (def) or 'std', depending on whether you want to weight the motion model
             fits by the variance or standard deviation of the position data, by default 'var'.
+        min_epochs : dict or None, optional
+            Per-run minimum number of distinct epochs before a model is
+            chosen, from model name to count, e.g. {'Parallax': 4}. A model
+            left out uses its class attribute (MotionModel.min_epochs). Not
+            for 'Empty' or 'Fixed'. By default None.
+        min_baseline : dict or None, optional
+            Per-run minimum time span of a star's detections before a model
+            is chosen, from model name to span in the units of t, e.g.
+            {'Linear': 1.0, 'Acceleration': 4.0}. A star below it is demoted
+            like a star with too few epochs (a held Orbit is not). Not for
+            'Empty' or 'Fixed'. By default None (no baseline gate).
+        model_selection : {'count', 'bic'}, optional
+            How each star's motion model is chosen. 'count' (default): the
+            most complex model its epochs (and min_baseline) support. 'bic':
+            at the selection points set by model_selection_at, each star is
+            fit with every model those checks allow and keeps the one with
+            the lowest BIC = chi2_x + chi2_y + k ln(2N) (k fit parameters, N
+            valid epochs); motion_model_input stays a ceiling. The choice is
+            written to 'motion_model_selected' and each candidate's BIC to
+            'bic_<model>'. Requires xe and ye. With vel_weights='std' the
+            chi2 is not on its usual scale, so BIC differences are not
+            calibrated. The bootstrap reuses the final choice and does not
+            compare models again, so its errors leave out the uncertainty in
+            the choice.
+        model_selection_at : {'iteration', 'final'}, optional
+            With model_selection='bic', where models are compared: the
+            per-list updates inside an iteration always use the count rule.
+            'iteration' (default): after the last list of each iteration and
+            in the final pass; between those points, the per-list updates
+            treat 'motion_model_selected' as a ceiling, so the choice reaches
+            the matching. 'final': only in the final pass. The comparison is
+            not capped by an earlier choice. By default 'iteration'.
         absolute_sigma : bool, optional
             Controls how x0_err/y0_err/m0_err (and Linear/Acceleration/
             Parallax's own fit_param_errs) are computed, for every star
@@ -569,6 +605,32 @@ class MosaicSelfRef(object):
         self.mag_lim = mag_lim
         self.trans_weighting = trans_weights
         self.vel_weighting = vel_weights
+
+        # Motion-model gates and selection.
+        gate_opts = (('min_epochs', min_epochs), ('min_baseline', min_baseline))
+        for opt_name, opt_val in gate_opts:
+            if opt_val is None:
+                continue
+            if not isinstance(opt_val, dict):
+                raise ValueError(f"{opt_name} must be a dict from model name to "
+                                 f"value, got {opt_val!r}")
+
+            # Only models with motion parameters can be gated.
+            known = motion_model.motion_model_map()
+            for name in opt_val:
+                if (name not in known) or (name in ('Empty', 'Fixed')):
+                    raise ValueError(f"{opt_name}: {name!r} is not a model with "
+                                     "motion parameters")
+        if model_selection not in ('count', 'bic'):
+            raise ValueError("model_selection must be 'count' or 'bic', "
+                             f"got {model_selection!r}")
+        if model_selection_at not in ('iteration', 'final'):
+            raise ValueError("model_selection_at must be 'iteration' or 'final', "
+                             f"got {model_selection_at!r}")
+        self.min_epochs = min_epochs
+        self.min_baseline = min_baseline
+        self.model_selection = model_selection
+        self.model_selection_at = model_selection_at
         self.trans_input = trans_input
         self.trans_class = trans_class
         self.calc_trans_inverse = calc_trans_inverse
@@ -894,6 +956,10 @@ class MosaicSelfRef(object):
             'fixed_params_dict': self.fixed_params_dict,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
+            'min_epochs': self.min_epochs,
+            'min_baseline': self.min_baseline,
+            'model_selection': self.model_selection,
+            'model_selection_at': self.model_selection_at,
             'keep_ref_orig': self.keep_ref_orig,
             'ambiguous': self.ambiguous,
             'final_unmatched': self.final_unmatched,
@@ -990,8 +1056,11 @@ class MosaicSelfRef(object):
             print("**********")
 
         self.match_lists(self.dr_tol[-1], self.dm_tol[-1], workers=match_workers)
-        # Hard-coded not to keep ref values for MosaicSelfRef
-        self.update_ref_table_aggregates(processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
+        # Hard-coded not to keep ref values for MosaicSelfRef. The final pass
+        # is always a selection point.
+        self.update_ref_table_aggregates(processes=processes, chunksize=chunksize,
+                                         mp_star_threshold=mp_star_threshold,
+                                         selection_point=True)
 
         ##########
         # Clean up output table.
@@ -1557,7 +1626,15 @@ class MosaicSelfRef(object):
                 keep_orig = ~np.isfinite(self.ref_table['x'][:,ii])
             else:
                 keep_orig=None
-            self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
+            # The last list of an iteration is a selection point under
+            # model_selection_at='iteration'.
+            at_iteration = (getattr(self, 'model_selection_at', 'iteration')
+                            == 'iteration')
+            selection_point = is_last and at_iteration
+            self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes,
+                                             chunksize=chunksize,
+                                             mp_star_threshold=mp_star_threshold,
+                                             selection_point=selection_point)
 
             # Update ref list polygon
             if self.starlist_vertices is not None:
@@ -2588,8 +2665,9 @@ class MosaicSelfRef(object):
 
         return idx_lis_new, idx_ref_new
 
-    def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None, processes=1, chunksize=None,
-                                    mp_star_threshold=100_000, demote_held=None):
+    def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None,
+                                    processes=1, chunksize=None, mp_star_threshold=100_000,
+                                    demote_held=None, selection_point=False):
         """        Average positions or fit velocities.
         Average magnitudes.
         Calculate bootstrap errors if desired.
@@ -2623,6 +2701,12 @@ class MosaicSelfRef(object):
             parameters are cleared. Rows in keep_orig, and frozen rows, are
             restored afterwards as usual. By default None (every model
             follows its own ``demote``).
+        selection_point : bool, optional
+            True where models are compared (see model_selection_at): with
+            model_selection='bic', the refit rows are compared by BIC and
+            'motion_model_selected' is updated. Elsewhere the count rule is
+            used, capped by 'motion_model_selected' when model_selection_at
+            is 'iteration'. By default False.
 
         Returns
         -------
@@ -2756,6 +2840,13 @@ class MosaicSelfRef(object):
         simple_idxs = guaranteed_simple & need_update
         complex_idxs = (~guaranteed_simple) & need_update
 
+        # BIC only at selection points; elsewhere the count rule, capped by
+        # the last selection when it runs every iteration.
+        bic_on = (getattr(self, 'model_selection', 'count') == 'bic')
+        model_selection = 'bic' if (bic_on and selection_point) else 'count'
+        at_iteration = (getattr(self, 'model_selection_at', 'iteration') == 'iteration')
+        selected_ceiling = bic_on and (not selection_point) and at_iteration
+
         if np.any(simple_idxs):
             # Only (re)average the rows that actually changed this round
             # (fit_star_idxs) -- for a mosaic that keeps growing across many
@@ -2822,7 +2913,11 @@ class MosaicSelfRef(object):
                 chunksize=chunksize,
                 mp_star_threshold=mp_star_threshold,
                 verbose=self.verbose,
-                demote_held=demote_held
+                demote_held=demote_held,
+                min_epochs=getattr(self, 'min_epochs', None),
+                min_baseline=getattr(self, 'min_baseline', None),
+                model_selection=model_selection,
+                selected_ceiling=selected_ceiling
             )
             # Combine (transformed) magnitudes
             if 'me' in self.ref_table.colnames:
@@ -2860,6 +2955,17 @@ class MosaicSelfRef(object):
         if (keep_orig is not None) and (np.count_nonzero(keep_orig) > 0):
             for val in vals_orig.keys():
                 self.ref_table[val][keep_orig] = vals_orig[val]
+
+        # At a selection point, the averaged rows (one epoch or none) were
+        # not compared: their selection is the model they have.
+        if model_selection == 'bic' and np.any(simple_idxs):
+            if 'motion_model_selected' not in self.ref_table.colnames:
+                name_dtype = f'U{startables._MOTION_MODEL_NAME_WIDTH}'
+                self.ref_table['motion_model_selected'] = Column(
+                    np.full(len(self.ref_table), '', dtype=name_dtype),
+                    name='motion_model_selected')
+            used = self.ref_table['motion_model_used'][simple_idxs]
+            self.ref_table['motion_model_selected'][simple_idxs] = used
 
         return
 
@@ -3336,7 +3442,9 @@ class MosaicSelfRef(object):
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
         # Each draw needs as many distinct epochs as model selection does, so
         # a star keeps its model in every draw (capped at the epochs there are).
-        motion_boot_min_epochs = np.max([mm.required_epochs() for mm in motion_model_list])
+        run_min_epochs = getattr(self, 'min_epochs', None)
+        motion_boot_min_epochs = np.max([mm.required_epochs(run_min_epochs)
+                                         for mm in motion_model_list])
 
         ### IF MEMORY PROBLEMS HERE:
         ### DEFINE MEAN, STD VARIABLES AND BUILD THEM RATHER THAN SAVING FULL ARRAY
@@ -3508,6 +3616,8 @@ class MosaicSelfRef(object):
                     fixed_params_dict = self.fixed_params_dict.copy()
                     fixed_params_dict['t0'] = t0_arr
 
+                # The final choice (motion_model_used) is the ceiling; no
+                # models are compared, and the same gates apply.
                 star_table.fit_motion_models(
                     motion_models=self.motion_models,
                     fixed_params_dict=fixed_params_dict,
@@ -3516,7 +3626,9 @@ class MosaicSelfRef(object):
                     processes=processes,
                     chunksize=chunksize,
                     mp_star_threshold=mp_star_threshold,
-                    verbose=False
+                    verbose=False,
+                    min_epochs=getattr(self, 'min_epochs', None),
+                    min_baseline=getattr(self, 'min_baseline', None)
                 )
 
                 # Save proper motion fit results to output arrays, as
@@ -3709,6 +3821,10 @@ class MosaicToRef(MosaicSelfRef):
         fixed_params_dict=None,
         vel_weights='var',
         absolute_sigma=True,
+        min_epochs=None,
+        min_baseline=None,
+        model_selection='count',
+        model_selection_at='iteration',
         # Advanced options
         inherit_n_detect=True,
         iter_callback=None,
@@ -4072,6 +4188,39 @@ class MosaicToRef(MosaicSelfRef):
             Either 'var' (def) or 'std', depending on whether you want to weight the motion model
             fits by the variance or standard deviation of the position data
 
+        min_epochs : dict or None, optional
+            Per-run minimum number of distinct epochs before a model is
+            chosen, from model name to count, e.g. {'Parallax': 4}. A model
+            left out uses its class attribute (MotionModel.min_epochs). Not
+            for 'Empty' or 'Fixed'. By default None.
+        min_baseline : dict or None, optional
+            Per-run minimum time span of a star's detections before a model
+            is chosen, from model name to span in the units of t, e.g.
+            {'Linear': 1.0, 'Acceleration': 4.0}. A star below it is demoted
+            like a star with too few epochs (a held Orbit is not). Not for
+            'Empty' or 'Fixed'. By default None (no baseline gate).
+        model_selection : {'count', 'bic'}, optional
+            How each star's motion model is chosen. 'count' (default): the
+            most complex model its epochs (and min_baseline) support. 'bic':
+            at the selection points set by model_selection_at, each star is
+            fit with every model those checks allow and keeps the one with
+            the lowest BIC = chi2_x + chi2_y + k ln(2N) (k fit parameters, N
+            valid epochs); motion_model_input stays a ceiling. The choice is
+            written to 'motion_model_selected' and each candidate's BIC to
+            'bic_<model>'. Requires xe and ye. With vel_weights='std' the
+            chi2 is not on its usual scale, so BIC differences are not
+            calibrated. The bootstrap reuses the final choice and does not
+            compare models again, so its errors leave out the uncertainty in
+            the choice.
+        model_selection_at : {'iteration', 'final'}, optional
+            With model_selection='bic', where models are compared: the
+            per-list updates inside an iteration always use the count rule.
+            'iteration' (default): after the last list of each iteration and
+            in the final pass; between those points, the per-list updates
+            treat 'motion_model_selected' as a ceiling, so the choice reaches
+            the matching. 'final': only in the final pass. The comparison is
+            not capped by an earlier choice. By default 'iteration'.
+
         absolute_sigma : bool, optional
             If True, the velocity fit will use absolute errors in the data. If False, relative errors will be used, by default False.
 
@@ -4221,6 +4370,10 @@ class MosaicToRef(MosaicSelfRef):
             # motion_model_for_new_star=motion_model_for_new_star,
             fixed_params_dict=fixed_params_dict,
             vel_weights=vel_weights,
+            min_epochs=min_epochs,
+            min_baseline=min_baseline,
+            model_selection=model_selection,
+            model_selection_at=model_selection_at,
             absolute_sigma=absolute_sigma,
             # Advanced options
             inherit_n_detect=inherit_n_detect,
@@ -4410,6 +4563,10 @@ class MosaicToRef(MosaicSelfRef):
             'fixed_params_dict': self.fixed_params_dict,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
+            'min_epochs': self.min_epochs,
+            'min_baseline': self.min_baseline,
+            'model_selection': self.model_selection,
+            'model_selection_at': self.model_selection_at,
             'keep_ref_orig': self.keep_ref_orig,
             'ambiguous': self.ambiguous,
             'final_unmatched': self.final_unmatched,
@@ -4512,8 +4669,10 @@ class MosaicToRef(MosaicSelfRef):
         else:
             keep_orig = self.ref_table['ref_orig']
             demote_held = None
-        self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize,
-                                         mp_star_threshold=mp_star_threshold, demote_held=demote_held)
+        self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes,
+                                         chunksize=chunksize,
+                                         mp_star_threshold=mp_star_threshold,
+                                         demote_held=demote_held, selection_point=True)
 
         ##########
         # Clean up output table.

@@ -414,6 +414,24 @@ These are handed straight to
    * - ``absolute_sigma``
      - ``True``
      - ``scipy``'s convention for the reported errors.
+   * - ``min_epochs``
+     - ``None``
+     - Per-run minimum number of epochs per model, e.g. ``{'Parallax': 4}``.
+       A model left out uses its class's ``min_epochs``. See
+       :ref:`choosing-models`.
+   * - ``min_baseline``
+     - ``None``
+     - Per-run minimum time span per model, in the units of ``t``, e.g.
+       ``{'Linear': 1.0}``. Off by default.
+   * - ``model_selection``
+     - ``'count'``
+     - ``'count'``: the most complex model a star's epochs support.
+       ``'bic'``: compare the allowed models by BIC.
+   * - ``model_selection_at``
+     - ``'iteration'``
+     - With ``'bic'``, where models are compared: after each iteration's
+       last list and in the final pass (``'iteration'``), or only in the final
+       pass (``'final'``).
 
 .. admonition:: Ways to name a motion model
    :class: note
@@ -449,6 +467,49 @@ These are handed straight to
    equivalent. It also takes a nested ``(N_iters, N_lists)`` form, for when
    one list needs a different transformation from the rest. See
    :doc:`transformations`.
+
+.. _choosing-models:
+
+How each star's model is chosen
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default (``model_selection='count'``) a star gets the most complex model in
+``motion_models`` that its number of distinct epochs supports. Each model's
+threshold is its class attribute ``min_epochs`` (``Linear`` 2,
+``Acceleration`` 3, ``Parallax`` 4), and ``min_epochs`` overrides it for one
+run. ``min_baseline`` adds a second gate: a star whose detections span less
+time than a model's baseline is demoted, as if it had too few epochs. A
+``motion_model_input`` column is a ceiling, never a floor, and frozen rows and
+held orbits are not demoted.
+
+With ``model_selection='bic'``, the count rule and the baseline gate decide
+only which models a star *may* have. Each star is then fit with every allowed
+model and keeps the one with the lowest
+
+.. math::
+
+   \mathrm{BIC} = \chi^2_x + \chi^2_y + k \ln(2N),
+
+where :math:`k` is the model's number of fit parameters and :math:`N` the
+star's number of valid epochs; ties go to the simpler model. The
+:math:`\chi^2` is the one the fit already reports, so with
+``vel_weights='std'`` it is not on its usual scale and BIC differences are not
+calibrated. ``'bic'`` needs ``xe`` and ``ye``.
+
+The comparison fits every candidate model, so it runs only at selection points
+rather than at every per-list update. With ``model_selection_at='iteration'``
+(the default) those are the update after the last list of each iteration and
+the final pass; between them, the per-list updates use the count rule capped
+at the last choice, so a star chosen as ``Fixed`` stays ``Fixed`` for the next
+iteration's matching. With ``'final'`` the iterations use the count rule
+alone and models are compared once. A comparison is not capped by an earlier
+choice, so a star can move up once it has the epochs.
+
+The choice is written to ``motion_model_selected``, and each candidate's
+BIC to ``bic_<model>`` (NaN where the model was not tried).
+``calc_bootstrap_errors`` reuses the final choice in every draw rather than
+comparing again, so its errors leave out the uncertainty in the choice of
+model.
 
 Output and bookkeeping
 ----------------------

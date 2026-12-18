@@ -101,6 +101,20 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   {0, 1}, so runs whose starlists carry it change. When any list has either
   column, ``ref_table`` gets a per-list ``w`` column with each matched
   detection's weight. Runs without them are unchanged.
+- New options for choosing motion models, on ``MosaicSelfRef``,
+  ``MosaicToRef`` and ``StarTable.fit_motion_models``: ``min_epochs`` and
+  ``min_baseline`` (per-run dicts from model name to a minimum number of
+  epochs or a minimum time span), and ``model_selection`` (``'count'``, the
+  default, or ``'bic'``). With ``'bic'`` each star is fit with every model the
+  epoch and baseline checks allow and keeps the one with the lowest
+  :math:`\chi^2_x + \chi^2_y + k \ln(2N)`; the choice goes to the new
+  column ``motion_model_selected`` and each candidate's value to
+  ``bic_<model>``. ``model_selection_at`` (``'iteration'``, the default, or
+  ``'final'``) sets where the mosaics compare models: after each iteration's
+  last list and in the final pass, or only in the final pass; between those
+  points the last choice caps the model. ``calc_bootstrap_errors`` reuses the
+  final choice. ``MotionModel.required_epochs`` takes the ``min_epochs`` dict.
+  The defaults reproduce earlier output.
 
 Bug fixes
 ---------
