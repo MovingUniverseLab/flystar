@@ -389,6 +389,10 @@ class MosaicSelfRef(object):
             (default) records it in ``self.dropped_detections``; 'new_row'
             adds a row for it and marks it in the boolean column
             ``from_ambiguous``, since such a row may split an existing star.
+            Cost of 'new_row' for both (35-list mosaics, see
+            docs/benchmark_alignment.rst): 5-11% more runtime; memory grows
+            with the rows added (2x on a crowded field where the final pass
+            added 14,000 rows to 10,000).
         trans_class : transforms.Transform2D object (or subclass), optional
             The transform class that will be used to when deriving the optimal
             transformation parameters between each list and the reference list, by default transforms.PolyTransform.
@@ -506,7 +510,10 @@ class MosaicSelfRef(object):
             is chosen, from model name to span in the units of t, e.g.
             {'Linear': 1.0, 'Acceleration': 4.0}. A star below it is demoted
             like a star with too few epochs (a held Orbit is not). Not for
-            'Empty' or 'Fixed'. By default None (no baseline gate).
+            'Empty' or 'Fixed'. By default None (no baseline gate). Costs
+            under 7% runtime on 35-list mosaics; on lists spanning a fraction
+            of the motion's time scale it can save much more, by keeping
+            Linear fits from fragmenting the mosaic.
         model_selection : {'count', 'bic'}, optional
             How each star's motion model is chosen. 'count' (default): the
             most complex model its epochs (and min_baseline) support. 'bic':
@@ -519,7 +526,9 @@ class MosaicSelfRef(object):
             chi2 is not on its usual scale, so BIC differences are not
             calibrated. The bootstrap reuses the final choice and does not
             compare models again, so its errors leave out the uncertainty in
-            the choice.
+            the choice. Cost on 35-list mosaics: 4-7% more runtime with
+            model_selection_at='iteration', 0-4% with 'final'; no change in
+            memory or in the bootstrap's runtime.
         model_selection_at : {'iteration', 'final'}, optional
             With model_selection='bic', where models are compared: the
             per-list updates inside an iteration always use the count rule.
@@ -577,7 +586,8 @@ class MosaicSelfRef(object):
             ``n_detect = 0`` and is ``Empty``, with NaN parameters and
             infinite errors, unless it is frozen (``update_ref_motion``
             False). Rows whose names repeat in the reference list are kept
-            but not restored. By default False.
+            but not restored. By default False. On 35-list mosaics either
+            setting costs under 4% runtime.
 
             Every cleanup is recorded: ``self.removed_rows`` holds one entry
             per cleanup (the stage, and the removed rows' names and
@@ -597,7 +607,9 @@ class MosaicSelfRef(object):
             out saves memory and time when the lists have many columns. A
             list of names adds those columns to the working set, for example
             columns an iter_callback reads. 'all' carries every column
-            through the iterations, as before.
+            through the iterations, as before; with 20 extra columns on 35
+            lists that costs 15% more runtime and memory at 10^4 stars per
+            list, and about 30% at 10^5.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final
@@ -4215,6 +4227,10 @@ class MosaicToRef(MosaicSelfRef):
             (default) records it in ``self.dropped_detections``; 'new_row'
             adds a row for it and marks it in the boolean column
             ``from_ambiguous``, since such a row may split an existing star.
+            Cost of 'new_row' for both (35-list mosaics, see
+            docs/benchmark_alignment.rst): 5-11% more runtime; memory grows
+            with the rows added (2x on a crowded field where the final pass
+            added 14,000 rows to 10,000).
 
         use_ref_new : boolean, optional
             Each pass, new stars are matched and added to the ref_table. However, we don't
@@ -4274,7 +4290,8 @@ class MosaicToRef(MosaicSelfRef):
             ``n_detect = 0``. With update_ref_orig=False, or when the star is
             frozen (``update_ref_motion`` False), it keeps its catalog
             values; otherwise it is ``Empty``, with NaN parameters and
-            infinite errors. By default 'footprint'.
+            infinite errors. By default 'footprint'. On 35-list mosaics either
+            setting costs under 4% runtime.
 
             Every cleanup is recorded: ``self.removed_rows`` holds one entry
             per cleanup (the stage, and the removed rows' names and
@@ -4440,7 +4457,10 @@ class MosaicToRef(MosaicSelfRef):
             is chosen, from model name to span in the units of t, e.g.
             {'Linear': 1.0, 'Acceleration': 4.0}. A star below it is demoted
             like a star with too few epochs (a held Orbit is not). Not for
-            'Empty' or 'Fixed'. By default None (no baseline gate).
+            'Empty' or 'Fixed'. By default None (no baseline gate). Costs
+            under 7% runtime on 35-list mosaics; on lists spanning a fraction
+            of the motion's time scale it can save much more, by keeping
+            Linear fits from fragmenting the mosaic.
         model_selection : {'count', 'bic'}, optional
             How each star's motion model is chosen. 'count' (default): the
             most complex model its epochs (and min_baseline) support. 'bic':
@@ -4453,7 +4473,9 @@ class MosaicToRef(MosaicSelfRef):
             chi2 is not on its usual scale, so BIC differences are not
             calibrated. The bootstrap reuses the final choice and does not
             compare models again, so its errors leave out the uncertainty in
-            the choice.
+            the choice. Cost on 35-list mosaics: 4-7% more runtime with
+            model_selection_at='iteration', 0-4% with 'final'; no change in
+            memory or in the bootstrap's runtime.
         model_selection_at : {'iteration', 'final'}, optional
             With model_selection='bic', where models are compared: the
             per-list updates inside an iteration always use the count rule.
@@ -4489,7 +4511,9 @@ class MosaicToRef(MosaicSelfRef):
             out saves memory and time when the lists have many columns. A
             list of names adds those columns to the working set, for example
             columns an iter_callback reads. 'all' carries every column
-            through the iterations, as before.
+            through the iterations, as before; with 20 extra columns on 35
+            lists that costs 15% more runtime and memory at 10^4 stars per
+            list, and about 30% at 10^5.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final

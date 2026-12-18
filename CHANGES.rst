@@ -126,6 +126,24 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   ``'all'``) adds columns to the working set or carries every column as
   before.
 
+Performance
+-----------
+
+- Measured against the code before these changes, on 35-list mosaics of
+  10\ :sup:`4`–10\ :sup:`5` stars, the Roman F146 stack and the OB150029
+  Gaia example (see :doc:`benchmark_alignment`). With default settings,
+  runtime is within ±3% and peak memory is the same or lower everywhere,
+  except that lists with extra columns are now faster and smaller: 12% faster
+  and 10% less memory with 20 extra columns at 10\ :sup:`4` stars per list,
+  14% less memory on the F146 stack. Each new
+  option's cost is in its docstring: at most 11% more runtime, except that
+  ``'new_row'`` for the final re-match grows memory with the rows it adds.
+- The output changes with default settings come from the stale-motion fix
+  below (positions and motions of most stars, and about 1% more rows on the
+  synthetic mosaics), unique names, and the new ``motion_model_from_ref``
+  column. On synthetic data with known truth, the fix cuts the median
+  velocity error by 3–11×.
+
 Bug fixes
 ---------
 

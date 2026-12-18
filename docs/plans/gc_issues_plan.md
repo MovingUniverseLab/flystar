@@ -474,6 +474,8 @@ None open.
 
 ## Final performance testing
 
+**Status (2026-12-18).** Run on the laptop against `50e5d8c`, at `9626d97`; results in `docs/benchmark_alignment.rst`, costs in each option's docstring, summary in `CHANGES.rst`. B passes both pass criteria. Not run: the v1 data set (needs the external driver), 10⁶-star mosaics and the mulab4 runs. Findings: A fails on the Gaia example with `update_ref_orig=True` (fixed by PR #36); `gc.collect()` takes 23–43% of the fit in both versions; adding `Linear` to F146 (0.2-day span) fragments the mosaic (2.8× the rows) unless `min_baseline` is set.
+
 After all phases, measure the finished code against today's code: runtime, peak memory and table size, with every option at its default and each new option turned on. This reuses the benchmark from the performance check before Phases 2 and 3, and keeps it in the repository so it can be rerun before a release.
 
 ### Benchmark script
