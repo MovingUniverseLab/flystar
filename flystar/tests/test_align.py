@@ -1525,6 +1525,183 @@ def test_update_old_and_new_names():
     assert 'a_much_much_longer_star_name' in got2[idx_ref_new[0]]
 
 
+def test_new_names_are_unique():
+    """
+    update_old_and_new_names adds "_<n>" to a new name that is taken.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    Covers a name already in the table twice ("  0_irs1" and "  0_irs1_1"),
+    a duplicate within one batch ('S0-5' twice), a free name that must stay
+    unchanged ('S0-7'), and the same base name from another list
+    ("  1_irs1"), which does not collide.
+    """
+    old = ['S0-2', '  0_irs1', '  0_irs1_1', '  1_irs1']
+    list_names = np.array(['irs1', 'S0-5', 'S0-5', 'S0-7'])
+
+    # New rows 4-7 hold list-0 stars 0-3; old rows have no list-0 entry.
+    names = np.array(old + ['', '', '', ''], dtype='U12')
+    idx_in_list = np.array([-1] * 4 + [0, 1, 2, 3], dtype=np.int32).reshape(-1, 1)
+    ref_table = Table({'name': names, 'idx_in_list': idx_in_list})
+    star_list = starlists.StarList(name=list_names, x=np.zeros(4),
+                                   y=np.zeros(4), m=np.zeros(4))
+    idx_ref_new = np.array([4, 5, 6, 7])
+
+    got = align.update_old_and_new_names(ref_table, star_list, 0, idx_ref_new)
+
+    # Old rows are untouched; new rows get the first free suffix.
+    assert list(got[:4]) == old
+    assert list(got[4:]) == ['  0_irs1_2', '  0_S0-5', '  0_S0-5_1', '  0_S0-7']
+    assert len(set(got.tolist())) == len(got)
+
+    return None
+
+
+def test_rows_with_prefix_matches_startswith():
+    """
+    _rows_with_prefix agrees with np.char.startswith.
+
+    Returns
+    -------
+    None
+    """
+    rng = np.random.default_rng(3)
+    prefixes = ['  0_', '  1_', ' 12_', 'S0-']
+    stems = ['irs', 'S0-2', 'star_9', 'x']
+
+    # Random mix of prefixed and plain names, including very short ones.
+    names = np.array([rng.choice(prefixes) + rng.choice(stems)
+                      if rng.random() < 0.7 else rng.choice(['a', 'S0', ''])
+                      for _ in range(500)])
+
+    for prefix in prefixes + ['', 'nothing_like_this_at_all']:
+        want = np.flatnonzero(np.char.startswith(names, prefix))
+        got = align._rows_with_prefix(names, prefix)
+        np.testing.assert_array_equal(got, want)
+
+    return None
+
+
+def _readded_star_lists(seed=11):
+    """
+    Starlists in which one star is added in two iterations.
+
+    Parameters
+    ----------
+    seed : int, optional
+        Random seed for the anchor stars.
+
+    Returns
+    -------
+    lists : list of StarList
+        Four lists. List 0 (the reference) lacks star 'X'. Lists 1, 2 and 3
+        see 'X' at x offsets 0, 0.24 and 0.12 from its true position.
+
+    Notes
+    -----
+    With dr_tol=[0.3, 0.1]: in iteration 1, list 1 adds a row for 'X' and
+    lists 2 and 3 match it, so its x0 ends at +0.12. In iteration 2, list
+    1's detection is 0.12 from that row, beyond 0.1, so it is added again,
+    as "  1_X" once more. List 3 still matches the first row, so both rows
+    survive the cleanup.
+    """
+    rng = np.random.default_rng(seed)
+    n = 30
+
+    # Anchor stars, well separated, seen in every list.
+    x0 = rng.uniform(20, 180, n)
+    y0 = rng.uniform(20, 180, n)
+    m0 = rng.uniform(13, 18, n)
+    names = [f'irs{i:02d}' for i in range(n)]
+    x_new, y_new, m_new = 100.5, 100.5, 15.0
+
+    lists = []
+    for ee, dx in enumerate([None, 0.0, 0.24, 0.12]):
+        x, y, m, nm = list(x0), list(y0), list(m0), list(names)
+
+        # Star 'X' is in every list but the reference.
+        if dx is not None:
+            x.append(x_new + dx)
+            y.append(y_new)
+            m.append(m_new)
+            nm.append('X')
+
+        n_here = len(x)
+        sl = starlists.StarList(name=nm, x=np.array(x), y=np.array(y),
+                                m=np.array(m), xe=np.full(n_here, 0.01),
+                                ye=np.full(n_here, 0.01),
+                                me=np.full(n_here, 0.01))
+        sl.meta['list_time'] = 2020.0 + ee
+        lists.append(sl)
+
+    return lists
+
+
+def test_readded_star_gets_unique_name():
+    """
+    A star added in two iterations gets two distinct names, and the output
+    is accepted as a MosaicToRef reference list.
+
+    Returns
+    -------
+    None
+    """
+    lists = _readded_star_lists()
+    msc = align.MosaicSelfRef([sl.copy() for sl in lists], ref_index=0,
+                              dr_tol=[0.3, 0.1], dm_tol=[1, 1],
+                              outlier_tol=[None, None], motion_models=['Fixed'],
+                              init_guess_mode='name', verbose=0)
+    msc.fit()
+    tab = msc.ref_table
+    names = np.asarray(tab['name']).astype(str).tolist()
+
+    # Both rows for 'X' from list 1 survive, under distinct names.
+    assert '  1_X' in names
+    assert '  1_X_1' in names
+    assert len(set(names)) == len(names)
+
+    # The output passes MosaicToRef's duplicate-name check as a reference.
+    ref = starlists.StarList(name=tab['name'], x=tab['x0'], y=tab['y0'],
+                             m=tab['m0'])
+    ref.meta['list_time'] = 2020.0
+    align.MosaicToRef(ref, [sl.copy() for sl in lists[1:]], dr_tol=[0.1],
+                      verbose=0)
+
+    return None
+
+
+def test_setup_name_keys_refuses_added_rows():
+    """
+    setup_name_keys raises if rows were already added to ref_table.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    ref_name_keys would key "  1_X_1" as "X_1", so keys must come from the
+    reference rows only, before any row is added.
+    """
+    lists = _readded_star_lists()
+    msc = align.MosaicSelfRef([sl.copy() for sl in lists], ref_index=0,
+                              dr_tol=[0.3], motion_models=['Fixed'],
+                              init_guess_mode='name', verbose=0,
+                              name_match=True, name_match_dr_tol=0.05)
+    msc.fit()
+
+    # Drop the keys and try to rebuild them on a table with added rows.
+    msc.ref_table.remove_column('name_key')
+    with pytest.raises(RuntimeError, match='added during the alignment'):
+        msc.setup_name_keys()
+
+    return None
+
+
 def test_names_in_list_round_trip():
     """
     The per-list identity is stored as an index, so align.names_in_list() has

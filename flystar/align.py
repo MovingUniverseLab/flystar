@@ -1889,7 +1889,18 @@ class MosaicSelfRef(object):
         if (not self.name_match) or ('name_key' in self.ref_table.colnames):
             return None
 
-        # Keys for the rows the table has now (normally the reference rows).
+        # ref_name_keys strips only the leading "<n>_" from added rows, so a
+        # suffixed name ("  3_S0-2_1") would get the wrong key. Keys must be
+        # built before any row is added; added rows get theirs from
+        # set_name_keys.
+        if ('ref_orig' in self.ref_table.colnames and
+                not np.all(np.asarray(self.ref_table['ref_orig'], dtype=bool))):
+            raise RuntimeError(
+                "setup_name_keys: ref_table already has rows added during the "
+                "alignment, so their name keys can't be rebuilt from 'name'. "
+                "Build 'name_key' before the first match.")
+
+        # Keys for the rows the table has now: the reference rows.
         self.ref_table['name_key'] = ref_name_keys(self.ref_table)
 
         return None
@@ -5687,6 +5698,92 @@ def names_in_list(ref_table, star_lists, list_index=None):
     return np.column_stack([_one(jj) for jj in range(idx.shape[1])])
 
 
+def _rows_with_prefix(names, prefix):
+    """
+    Find the names that start with a given prefix, quickly.
+
+    Parameters
+    ----------
+    names : numpy array, dtype=str (unicode), shape = [N]
+        The names to search.
+    prefix : str
+        The prefix to look for.
+
+    Returns
+    -------
+    rows : numpy array, dtype=int
+        Indices of the names that start with ``prefix``.
+
+    Notes
+    -----
+    Compares the first ``len(prefix)`` characters as integer code points, on
+    a view of the fixed-width unicode array. That is much faster than
+    np.char.startswith on the millions of rows of a large reference table.
+    """
+    names = np.ascontiguousarray(names, dtype=str)
+    n_pre = len(prefix)
+
+    # Width of the fixed-width strings, in characters.
+    width = names.dtype.itemsize // np.dtype('U1').itemsize
+    if len(names) == 0 or width < n_pre:
+        return np.zeros(0, dtype=np.intp)
+
+    # Shape of codes: [N, n_pre]. One UCS-4 code point per character.
+    codes = names.view(np.uint32).reshape(len(names), width)[:, :n_pre]
+    want = np.array([ord(cc) for cc in prefix], dtype=np.uint32)
+
+    rows = np.flatnonzero((codes == want).all(axis=1))
+
+    return rows
+
+
+def _unique_new_names(old_names, idx_ref_new, new_names, prefix):
+    """
+    Add a "_<n>" suffix to new reference-table names that would collide.
+
+    Parameters
+    ----------
+    old_names : numpy array, dtype=str, shape = [N_rows]
+        The table's current 'name' column. Rows ``idx_ref_new`` are the new
+        rows themselves and are not counted as existing names.
+    idx_ref_new : array of int
+        Rows of the table being named now.
+    new_names : list of str, length = len(idx_ref_new)
+        Proposed names, each starting with ``prefix``.
+    prefix : str
+        The list-index prefix every new name starts with.
+
+    Returns
+    -------
+    unique_names : list of str
+        ``new_names`` with the smallest ``"_<n>"`` suffix (n >= 1) added to
+        any name already taken, by another row or earlier in the batch.
+
+    Notes
+    -----
+    A name can only collide with an existing name that has the same
+    prefix, so only those rows are put into the set of taken names.
+    """
+    # Existing names with this prefix, excluding the rows being named.
+    rows = _rows_with_prefix(old_names, prefix)
+    rows = np.setdiff1d(rows, np.asarray(idx_ref_new, dtype=np.intp))
+    taken = set(old_names[rows].tolist())
+
+    unique_names = []
+    for name in new_names:
+        # Keep the name if it is free; otherwise find the first free suffix.
+        candidate = name
+        nn = 1
+        while candidate in taken:
+            candidate = f"{name}_{nn}"
+            nn += 1
+
+        taken.add(candidate)
+        unique_names.append(candidate)
+
+    return unique_names
+
+
 def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
     """
     Name the stars that a starlist has just added to the reference table.
@@ -5696,6 +5793,15 @@ def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
     identity is stored in the table as an index rather than a copy of the
     name (see :func:`names_in_list`), so the names are read out of
     ``star_list`` here.
+
+    Names are unique. If a new name is already in the table, or occurs
+    twice in this batch, it gets the smallest suffix ``"_<n>"`` (n = 1, 2,
+    ...) that makes it unique, e.g. ``"  3_S0-2"`` -> ``"  3_S0-2_1"``.
+    That happens when a detection that created a row in one iteration fails
+    to match that row in the next. Names that don't collide are unchanged.
+    Take a star's identity from 'name_key' or 'idx_in_list', not by parsing
+    'name': ``"  3_S0-2_1"`` reads the same as an added star whose starlist
+    name was ``"S0-2_1"``.
 
     The 'name' column's dtype is widened when, and only when, the incoming
     names are longer than it can hold, so that nothing is silently truncated.
@@ -5724,10 +5830,16 @@ def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
                              dtype=np.intp)
     src_names = np.asarray(star_list['name'])
 
-    new_names = [f"{list_index:3d}_{name}" for name in src_names[idx_lis_new]]
-    new_name_len_max = np.max([len(new_name) for new_name in new_names])
+    prefix = f"{list_index:3d}_"
+    new_names = [f"{prefix}{name}" for name in src_names[idx_lis_new]]
 
     old_names = ref_table['name']
+
+    # Make the new names unique against the rest of the table and each other.
+    new_names = _unique_new_names(np.asarray(old_names), idx_ref_new,
+                                  new_names, prefix)
+
+    new_name_len_max = np.max([len(new_name) for new_name in new_names])
     # old_names is a fixed-width numpy unicode array, so its dtype already
     # encodes the longest string it can hold without truncation -- no need to
     # loop over every element (up to millions of rows) to find the max length.
