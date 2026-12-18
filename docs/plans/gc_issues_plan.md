@@ -220,7 +220,7 @@ The damage depends on `update_ref_orig`:
 1. Add a new option, named for example `keep_ref_orig`. When it is on, the cleanup never removes `ref_orig` rows.
 2. During the iterations, a kept reference row with zero detections gets its catalog values back (position and motion-model parameters). The next iteration then matches against the catalog, not against the bad refit. `update_ref_table_aggregates` already restores catalog values through `keep_orig`; the cleanup should reuse that path rather than keep a second copy.
 3. In the final catalog, a kept row with zero detections has `n_detect = 0`. Its motion model follows item 9: the catalog values with `update_ref_orig=False`; otherwise `Empty`, with NaN parameters and infinite errors.
-4. In every mode, record the names of removed rows in `ref_table.meta`, so that no deletion is silent.
+4. In every mode, record the removed rows, so that no deletion is silent. (As built: names on `self.removed_rows`, one entry per cleanup, and counts in `ref_table.meta`. Names in meta would grow with every junk row of a large run.)
 
 **Tests.**
 

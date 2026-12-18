@@ -49,6 +49,20 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   nearest candidate in position was also its nearest in magnitude, which in
   crowded fields discarded good matches and split one star into several
   reference rows. Pass ``matching='legacy'`` to reproduce earlier results.
+- New option ``keep_ref_orig`` (``False``, ``'footprint'`` or ``True``):
+  which reference rows survive the cleanup that removes rows with no
+  detections. Before, every such row was removed, so a catalog star that a
+  refit pulled off its position was lost for good. With the option on, a kept
+  row gets its catalog values back between iterations, and in the output it
+  has ``n_detect = 0`` and is ``Empty`` unless ``update_ref_orig=False`` or
+  the star is frozen. ``'footprint'`` keeps only the rows inside the union of
+  the convex hulls of the lists' transformed detections. The default is
+  ``'footprint'`` for ``MosaicToRef``, so catalog stars inside the lists'
+  footprint that no list detects now stay in the output; pass
+  ``keep_ref_orig=False`` for the earlier output. ``MosaicSelfRef`` defaults
+  to ``False``. Every cleanup is now recorded: ``self.removed_rows`` lists
+  the removed rows by name, and ``ref_table.meta`` carries the counts
+  (``n_removed_rows``, ``n_removed_ref_orig``, ``n_kept_ref_orig``).
 
 Bug fixes
 ---------

@@ -141,6 +141,7 @@ class MosaicSelfRef(object):
             absolute_sigma=True,
             # Advanced options
             inherit_n_detect=True,
+            keep_ref_orig=False,
             iter_callback=None,
             save_path=None,
             save_plot=True,
@@ -377,6 +378,32 @@ class MosaicSelfRef(object):
             raw detections it represents, however many alignment layers deep.
             Starlists without their own 'n_detect' still contribute 1 per
             detection, same as when this is False. By default True.
+        keep_ref_orig : bool or 'footprint', optional
+            Which rows of the reference list (``ref_orig``) survive the
+            cleanup that removes rows with no detections, after each
+            iteration and after the final pass.
+
+                False -- remove them like any other row (today's behavior).
+                'footprint' -- keep those whose reference position falls
+                    inside the lists' footprint: the union of the convex
+                    hulls of each list's detections, transformed into the
+                    reference frame. Rows outside every list are removed.
+                True -- keep all of them.
+
+            During the iterations a kept row with no detections gets its
+            reference-list values back (position, magnitude and motion
+            model), so the next pass matches against the reference rather
+            than against a refit with no data. In the final catalog it has
+            ``n_detect = 0`` and is ``Empty``, with NaN parameters and
+            infinite errors, unless it is frozen (``update_ref_motion``
+            False). Rows whose names repeat in the reference list are kept
+            but not restored. By default False.
+
+            Every cleanup is recorded: ``self.removed_rows`` holds one entry
+            per cleanup (the stage, and the removed rows' names and
+            ``ref_orig`` flags), and ``ref_table.meta`` holds the counts in
+            'n_removed_rows', 'n_removed_ref_orig' and 'n_kept_ref_orig',
+            one value per cleanup.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final
@@ -564,6 +591,14 @@ class MosaicSelfRef(object):
         # Hard-coded values:
         self.use_ref_new = True
         self.update_ref_orig = True
+
+        # Which reference rows survive the zero-detection cleanup.
+        if keep_ref_orig is None:
+            keep_ref_orig = False
+        if keep_ref_orig not in (False, True, 'footprint'):
+            raise ValueError("keep_ref_orig must be False, True or 'footprint', "
+                             f"got {keep_ref_orig!r}")
+        self.keep_ref_orig = keep_ref_orig
 
         ##########
         # Error checking for parameters.
@@ -800,6 +835,7 @@ class MosaicSelfRef(object):
             'fixed_params_dict': self.fixed_params_dict,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
+            'keep_ref_orig': self.keep_ref_orig,
             'iter_callback': self.iter_callback,
             'save_path': self.save_path,
             'prefix_name': self.prefix_name,
@@ -835,6 +871,10 @@ class MosaicSelfRef(object):
         # are added inside the loop via set_name_keys).
         self.setup_name_keys()
 
+        # Snapshot the reference rows for keep_ref_orig, and start the
+        # record of removed rows.
+        self.save_ref_catalog()
+
         for nn in range(self.iters):
 
             # If we are on subsequent iterations, remove matching results from the
@@ -863,15 +903,9 @@ class MosaicSelfRef(object):
                 match_workers=match_workers,
                 mp_star_threshold=mp_star_threshold
             )
-            # Clean up the reference table
-            # Find where stars are detected.
-            self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
-
-            ### Drop all stars that have 0 detections.
-            idx = np.where((self.ref_table['n_detect'] == 0))[0]
-            if self.verbose:
-                print('  *** Getting rid of {0:d} out of {1:d} junk sources'.format(len(idx), len(self.ref_table)))
-            self.ref_table.remove_rows(idx)
+            # Clean up the reference table: count detections and drop the
+            # rows with none (see keep_ref_orig).
+            self.cleanup_zero_detections(nn)
 
             if self.iter_callback is not None:
                 self.iter_callback(self.ref_table, nn)
@@ -903,13 +937,8 @@ class MosaicSelfRef(object):
             print('')
             print('   Preparing the reference table...')
 
-        self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
-
-        ### Drop all stars that have 0 detections.
-        idx = np.where((self.ref_table['n_detect'] == 0))[0]
-        if self.verbose:
-            print(f'  *** Getting rid of {len(idx):d} out of {len(self.ref_table):d} junk sources')
-        self.ref_table.remove_rows(idx)
+        # Count detections and drop the rows with none (see keep_ref_orig).
+        self.cleanup_zero_detections('final')
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the
@@ -1430,10 +1459,10 @@ class MosaicSelfRef(object):
 
             ### Update the "average" values to be used as the reference frame for the next list.
             #   "Last" means the last list visited, not the highest index.
-            keep_ref_orig = (self.update_ref_orig==False) or (self.update_ref_orig=='atend') or (self.update_ref_orig=='periter' and not is_last)
-            if keep_ref_orig and not is_last:
+            hold_ref_orig = (self.update_ref_orig==False) or (self.update_ref_orig=='atend') or (self.update_ref_orig=='periter' and not is_last)
+            if hold_ref_orig and not is_last:
                 keep_orig = self.ref_table['ref_orig'] | (~np.isfinite(self.ref_table['x'][:,ii]))
-            elif keep_ref_orig:
+            elif hold_ref_orig:
                 keep_orig = self.ref_table['ref_orig']
             elif not is_last:
                 keep_orig = ~np.isfinite(self.ref_table['x'][:,ii])
@@ -1929,6 +1958,274 @@ class MosaicSelfRef(object):
         prefer = np.asarray(self.ref_table['ref_orig'], dtype=bool)
 
         return prefer
+
+    def save_ref_catalog(self):
+        """
+        Snapshot the reference rows and start the record of removed rows.
+
+        Called once at the start of fit(), right after the reference table
+        is built and before any list is matched. With keep_ref_orig on,
+        cleanup_zero_detections puts these values back on kept rows that
+        have no detections, and tests the footprint at these positions.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Sets ``self.removed_rows`` to an empty list. Sets
+        ``self._ref_catalog`` to None when keep_ref_orig is False, and
+        otherwise to a dict with:
+
+        'row_of' : dict
+            Reference name -> snapshot row, for names that occur once.
+        'cols' : dict of numpy arrays, each shape = [N_ref]
+            The magnitude, motion-model parameters, their errors and fixed
+            values, and the motion model and parameter count those values
+            support.
+        """
+        self.removed_rows = []
+
+        # Nothing to restore when reference rows are removed like any other.
+        if not self.keep_ref_orig:
+            self._ref_catalog = None
+            return None
+
+        tab = self.ref_table
+
+        # The aggregate columns to put back: magnitude and every 1D
+        # motion-model column present (parameters, errors, fixed values).
+        col_names = ['m0', 'm0_err']
+        col_names += motion_model.all_motion_model_param_names(
+            with_errors=True, with_fixed=True)
+        cols = {}
+        for col in col_names:
+            if (col in tab.colnames) and (tab[col].ndim == 1):
+                cols[col] = np.array(tab[col])
+
+        # The model each row's reference values support, as the first
+        # aggregate pass assigns it. A restored row needs it to predict
+        # positions in the next pass.
+        mm_used, n_params = determine_motion_models(
+            tab, self.motion_models, self.fixed_params_dict, verbose=False)
+        cols['motion_model_used'] = np.asarray(mm_used).astype(str)
+        cols['n_params'] = np.asarray(n_params, dtype=int)
+
+        # Map each name to its row. A repeated name can't say which row is
+        # which, so those rows are not restored.
+        names = np.asarray(tab['name']).astype(str)
+        uniq, counts = np.unique(names, return_counts=True)
+        single = set(uniq[counts == 1])
+        row_of = {name: rr for rr, name in enumerate(names) if name in single}
+
+        self._ref_catalog = {'row_of': row_of, 'cols': cols}
+
+        return None
+
+    def ref_catalog_rows(self, rows):
+        """
+        Snapshot rows of the given reference-table rows.
+
+        Parameters
+        ----------
+        rows : numpy array of int, shape = [N]
+            Rows of self.ref_table.
+
+        Returns
+        -------
+        src : numpy array of int, shape = [N]
+            The matching row of the save_ref_catalog snapshot, or -1 where
+            the row's name is not in it (or repeats there).
+        """
+        catalog = getattr(self, '_ref_catalog', None)
+
+        # Without a snapshot no row can be found.
+        if (catalog is None) or (len(rows) == 0):
+            return np.full(len(rows), -1, dtype=int)
+
+        # Look the rows up by name.
+        names = np.asarray(self.ref_table['name'])[rows].astype(str)
+        row_of = catalog['row_of']
+        src = np.array([row_of.get(name, -1) for name in names], dtype=int)
+
+        return src
+
+    def list_footprints(self):
+        """
+        Convex hulls of each list's detections in the reference frame.
+
+        Returns
+        -------
+        hulls : list of numpy arrays, each shape = [N_facets, 3]
+            The facet equations (scipy.spatial.ConvexHull.equations) of the
+            hull of each list that has a transformation and at least three
+            finite positions not on one line. A point (x, y) is inside a hull
+            when a * x + b * y + c <= 0 for every facet row (a, b, c).
+        """
+        from scipy.spatial import ConvexHull, QhullError
+
+        hulls = []
+        for ii, star_list in enumerate(self.star_lists):
+            trans = self.trans_list[ii]
+            if trans is None:
+                continue
+
+            # Every detection of the list, in the reference frame.
+            x_t, y_t = trans.evaluate(np.asarray(star_list['x'], dtype=float),
+                                      np.asarray(star_list['y'], dtype=float))
+
+            # Shape of pts: [N_finite, 2]
+            pts = np.column_stack([x_t, y_t])
+            pts = pts[np.all(np.isfinite(pts), axis=1)]
+
+            # A hull needs three points that are not on one line.
+            if len(pts) < 3:
+                continue
+            try:
+                hull = ConvexHull(pts)
+            except QhullError:
+                continue
+
+            hulls.append(hull.equations)
+
+        return hulls
+
+    def ref_rows_to_keep(self, candidates):
+        """
+        Which zero-detection reference rows the cleanup keeps.
+
+        Parameters
+        ----------
+        candidates : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            Reference rows ('ref_orig') with no detections.
+
+        Returns
+        -------
+        keep : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            The candidates that keep_ref_orig spares: none for False, all
+            for True, and for 'footprint' those whose reference position
+            falls inside the lists' footprint (see list_footprints).
+        """
+        keep = np.zeros(len(candidates), dtype=bool)
+
+        # Nothing to keep, or nothing to decide.
+        if (not self.keep_ref_orig) or (not np.any(candidates)):
+            return keep
+        if self.keep_ref_orig is True:
+            keep[candidates] = True
+            return keep
+
+        # 'footprint': test the reference position, from the snapshot where
+        # there is one. A refit with no detections has NaN positions.
+        rows = np.where(candidates)[0]
+        x = np.array(self.ref_table['x0'][rows], dtype=float)
+        y = np.array(self.ref_table['y0'][rows], dtype=float)
+        src = self.ref_catalog_rows(rows)
+        found = src >= 0
+        if np.any(found):
+            cols = self._ref_catalog['cols']
+            x[found] = cols['x0'][src[found]]
+            y[found] = cols['y0'][src[found]]
+
+        inside = _points_in_hulls(x, y, self.list_footprints())
+        keep[rows[inside]] = True
+
+        return keep
+
+    def restore_ref_catalog(self, rows):
+        """
+        Put the reference values back on the given rows.
+
+        Parameters
+        ----------
+        rows : numpy array of int
+            Rows of self.ref_table. Rows whose name is not in the
+            save_ref_catalog snapshot are left alone.
+
+        Returns
+        -------
+        None
+        """
+        src = self.ref_catalog_rows(rows)
+        found = src >= 0
+        rows = np.asarray(rows)[found]
+        src = src[found]
+
+        if len(rows) == 0:
+            return None
+
+        # Copy each saved column back onto those rows.
+        for col, vals in self._ref_catalog['cols'].items():
+            if col in self.ref_table.colnames:
+                self.ref_table[col][rows] = vals[src]
+
+        return None
+
+    def cleanup_zero_detections(self, stage):
+        """
+        Count each row's detections, then remove the rows that have none.
+
+        Reference rows ('ref_orig') are kept as keep_ref_orig says. During
+        the iterations a kept row gets its reference values back, so the
+        next pass matches against them. After the final pass it is left as
+        the final aggregate step made it.
+
+        Parameters
+        ----------
+        stage : int or str
+            The iteration number, or 'final' after the final pass.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Appends to ``self.removed_rows`` a dict with 'stage', 'name' (the
+        removed rows' names) and 'ref_orig' (their flags), and appends one
+        count per cleanup to ref_table.meta 'n_removed_rows',
+        'n_removed_ref_orig' and 'n_kept_ref_orig'.
+        """
+        tab = self.ref_table
+
+        # Count each row's detections.
+        tab.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
+        zero = (np.asarray(tab['n_detect']) == 0)
+        if 'ref_orig' in tab.colnames:
+            ref_orig = np.asarray(tab['ref_orig'], dtype=bool)
+        else:
+            ref_orig = np.zeros(len(tab), dtype=bool)
+
+        # Reference rows the cleanup spares; every other empty row goes.
+        keep = self.ref_rows_to_keep(zero & ref_orig)
+        idx = np.where(zero & ~keep)[0]
+
+        # Between iterations, spared rows go back to their reference values.
+        if stage != 'final':
+            self.restore_ref_catalog(np.where(keep)[0])
+
+        if self.verbose:
+            print(f'    *** Getting rid of {len(idx):d} out of {len(tab):d} junk sources'
+                  f' (kept {np.count_nonzero(keep):d} reference rows with no detections)')
+
+        # Record what is removed, then remove it.
+        if not hasattr(self, 'removed_rows'):
+            self.removed_rows = []
+        self.removed_rows.append({
+            'stage': stage,
+            'name': np.asarray(tab['name'])[idx].astype(str),
+            'ref_orig': ref_orig[idx],
+        })
+        counts = (('n_removed_rows', len(idx)),
+                  ('n_removed_ref_orig', int(np.count_nonzero(ref_orig[idx]))),
+                  ('n_kept_ref_orig', int(np.count_nonzero(keep))))
+        for key, count in counts:
+            tab.meta[key] = list(tab.meta.get(key, [])) + [count]
+
+        tab.remove_rows(idx)
+
+        return None
 
     def list_processing_order(self):
         """
@@ -3033,6 +3330,7 @@ class MosaicToRef(MosaicSelfRef):
         # Reference behavior (MosiacToRef specific)
         use_ref_new=False,
         update_ref_orig=False,
+        keep_ref_orig='footprint',
         # Transformation parameters
         trans_class=transforms.PolyTransform,
         trans_args={'order': 1},
@@ -3187,6 +3485,34 @@ class MosaicToRef(MosaicSelfRef):
             used for transformation fitting.
 
             See also update_ref_motion in ref_list below.
+
+        keep_ref_orig : bool or 'footprint', optional
+            Which reference-list rows (``ref_orig``) survive the cleanup that
+            removes rows with no detections, after each iteration and after
+            the final pass.
+
+                False -- remove them like any other row.
+                'footprint' -- keep those whose catalog position falls inside
+                    the lists' footprint: the union of the convex hulls of
+                    each list's detections, transformed into the reference
+                    frame. Catalog stars outside every list are removed.
+                True -- keep all of them, including catalog stars that no
+                    list covers.
+
+            During the iterations a kept row with no detections gets its
+            catalog values back (position, magnitude and motion model), so
+            the next pass matches against the catalog rather than against a
+            refit with no data. In the final catalog such a row has
+            ``n_detect = 0``. With update_ref_orig=False, or when the star is
+            frozen (``update_ref_motion`` False), it keeps its catalog
+            values; otherwise it is ``Empty``, with NaN parameters and
+            infinite errors. By default 'footprint'.
+
+            Every cleanup is recorded: ``self.removed_rows`` holds one entry
+            per cleanup (the stage, and the removed rows' names and
+            ``ref_orig`` flags), and ``ref_table.meta`` holds the counts in
+            'n_removed_rows', 'n_removed_ref_orig' and 'n_kept_ref_orig',
+            one value per cleanup.
 
         update_ref_motion (ref_list column) : bool per star, optional
             A boolean column on the input ref_list (and ref_table) that
@@ -3485,6 +3811,7 @@ class MosaicToRef(MosaicSelfRef):
             absolute_sigma=absolute_sigma,
             # Advanced options
             inherit_n_detect=inherit_n_detect,
+            keep_ref_orig=keep_ref_orig,
             iter_callback=iter_callback,
             save_path=save_path,
             save_plot=save_plot,
@@ -3670,6 +3997,7 @@ class MosaicToRef(MosaicSelfRef):
             'fixed_params_dict': self.fixed_params_dict,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
+            'keep_ref_orig': self.keep_ref_orig,
             'iter_callback': self.iter_callback,
             'save_path': self.save_path,
             'prefix_name': self.prefix_name,
@@ -3696,6 +4024,10 @@ class MosaicToRef(MosaicSelfRef):
         # Build name_key before the loop, the same way MosaicSelfRef.fit does:
         # the matching calls in match_and_transform read it for every list.
         self.setup_name_keys()
+
+        # Snapshot the catalog rows for keep_ref_orig, and start the record
+        # of removed rows.
+        self.save_ref_catalog()
 
         ##########
         # Repeat transform + match of all the starlists several times.
@@ -3729,15 +4061,9 @@ class MosaicToRef(MosaicSelfRef):
                 mp_star_threshold=mp_star_threshold
             )
 
-            # Clean up the reference table
-            # Find where stars are detected.
-            self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
-
-            ### Drop all stars that have 0 detections.
-            idx = np.where((self.ref_table['n_detect'] == 0))[0] # & (self.ref_table['ref_orig'] == False))[0]
-            if self.verbose > 0:
-                print('    *** Getting rid of {0:d} out of {1:d} junk sources'.format(len(idx), len(self.ref_table)))
-            self.ref_table.remove_rows(idx)
+            # Clean up the reference table: count detections and drop the
+            # rows with none (see keep_ref_orig).
+            self.cleanup_zero_detections(nn)
 
             if self.iter_callback is not None:
                 self.iter_callback(self.ref_table, nn)
@@ -3768,13 +4094,8 @@ class MosaicToRef(MosaicSelfRef):
         if self.verbose > 0:
             print('    Preparing the reference table...')
 
-        self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
-
-        ### Drop all stars that have 0 detections.
-        idx = np.where((self.ref_table['n_detect'] == 0))[0] # & (self.ref_table['ref_orig'] == False))[0]
-        if self.verbose:
-            print('    *** Getting rid of {0:d} out of {1:d} junk sources'.format(len(idx), len(self.ref_table)))
-        self.ref_table.remove_rows(idx)
+        # Count detections and drop the rows with none (see keep_ref_orig).
+        self.cleanup_zero_detections('final')
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the
@@ -5728,6 +6049,38 @@ def names_in_list(ref_table, star_lists, list_index=None):
         return _one(list_index)
 
     return np.column_stack([_one(jj) for jj in range(idx.shape[1])])
+
+
+def _points_in_hulls(x, y, hulls, tol=1e-9):
+    """
+    Whether each point lies inside at least one convex hull.
+
+    Parameters
+    ----------
+    x, y : array_like, shape = [N]
+        The points. Non-finite points are never inside.
+    hulls : list of numpy arrays, each shape = [N_facets, 3]
+        Facet equations, as scipy.spatial.ConvexHull.equations gives them.
+    tol : float, optional
+        How far outside a facet a point may sit and still count as inside,
+        in the units of x and y, by default 1e-9.
+
+    Returns
+    -------
+    inside : numpy array, dtype=bool, shape = [N]
+        True where the point is inside (or on the edge of) any hull.
+    """
+    # Shape of pts: [N, 2]
+    pts = np.column_stack([np.asarray(x, dtype=float), np.asarray(y, dtype=float)])
+    inside = np.zeros(len(pts), dtype=bool)
+
+    for eq in hulls:
+        # Signed distance of each point from each facet: [N, N_facets].
+        # NaN comparisons are False, so NaN points stay outside.
+        dist = pts @ eq[:, :2].T + eq[:, 2]
+        inside |= np.all(dist <= tol, axis=1)
+
+    return inside
 
 
 def _rows_with_prefix(names, prefix):

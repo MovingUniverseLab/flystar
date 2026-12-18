@@ -281,6 +281,21 @@ Which stars drive the fit
        absolute frame such as Gaia; ``True`` treats the reference as an initial
        guess.  'periter' updates only on the final list pass; 'atend' keeps
        original values everywhere.  See also update_ref_motion below.
+   * - ``keep_ref_orig``
+     - ``'footprint'`` / ``False``
+     - Which reference rows survive when rows with no detections are removed,
+       after each iteration and after the final pass. ``False`` removes them
+       like any other row; ``'footprint'`` keeps those inside the union of the
+       convex hulls of the lists' transformed detections; ``True`` keeps all.
+       Between iterations a kept row gets its reference values back, so the
+       next pass matches against the catalog rather than a refit with no data.
+       In the output it has ``n_detect = 0`` and keeps its catalog values
+       under ``update_ref_orig=False`` or when frozen; otherwise it is
+       ``Empty``. ``self.removed_rows`` records the removed rows, and
+       ``ref_table.meta`` counts them per cleanup (``n_removed_rows``,
+       ``n_removed_ref_orig``, ``n_kept_ref_orig``). The default is
+       ``'footprint'`` for :class:`~flystar.align.MosaicToRef` and ``False``
+       for :class:`~flystar.align.MosaicSelfRef`.
 
 .. _update-ref-motion:
 

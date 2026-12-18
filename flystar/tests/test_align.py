@@ -2764,8 +2764,13 @@ def test_mosaic_fit_and_fixed_orbit_with_update_ref_orig():
     return None
 
 
-def test_zero_detection_frozen_orbit_is_unchanged_then_dropped():
-    """Aggregates leave a never-matched frozen orbit alone. fit() then drops it."""
+@pytest.mark.parametrize('keep_ref_orig', [False, 'footprint', True])
+def test_zero_detection_frozen_orbit_is_unchanged_then_dropped(keep_ref_orig):
+    """
+    Aggregates leave a never-matched frozen orbit alone. fit() then drops
+    it, unless keep_ref_orig=True: the star sits outside every list, so
+    'footprint' drops it too, and True keeps it with its frozen elements.
+    """
 
     epochs = np.array([2010.0, 2012.0])
     elements = np.array([16.0, 2010.0, 0.2, 40.0, 10.0, 20.0])
@@ -2814,7 +2819,7 @@ def test_zero_detection_frozen_orbit_is_unchanged_then_dropped():
         trans_class=transforms.PolyTransform, trans_args={'order': 1},
         init_guess_mode='name', mag_trans=False,
         motion_models=['Empty', 'Fixed', 'Orbit'],
-        update_ref_orig=True, verbose=False,
+        update_ref_orig=True, keep_ref_orig=keep_ref_orig, verbose=False,
     )
 
     # Test that the orbit elements are correct.
@@ -2827,9 +2832,230 @@ def test_zero_detection_frozen_orbit_is_unchanged_then_dropped():
     assert mosaic.ref_table['vx'][0] == 0.2
     assert mosaic.ref_table['x0'][0] == 0.1
     mosaic.fit()
+    out_names = np.asarray(mosaic.ref_table['name']).astype(str)
 
-    # Test that the never-matched frozen orbit is dropped.
-    assert 'orb_none' not in np.asarray(mosaic.ref_table['name']).astype(str)
+    # Only keep_ref_orig=True keeps the never-matched orbit star.
+    if keep_ref_orig is not True:
+        assert 'orb_none' not in out_names
+        assert 'orb_none' in mosaic.removed_rows[0]['name']
+        return None
+
+    # The kept star has no detections and its frozen orbit elements.
+    row = mosaic.ref_table[np.where(out_names == 'orb_none')[0][0]]
+    assert row['n_detect'] == 0
+    assert row['motion_model_used'] == 'Orbit'
+    for key, value in zip(
+        ('orb_P', 'orb_t0', 'orb_e', 'orb_i', 'orb_Omega', 'orb_omega'),
+        elements,
+    ):
+        assert row[key] == value
+    assert row['x0'] == 0.1
+
+    return None
+
+
+def _catalog_with_unseen_stars(n_lists=3):
+    """
+    A Linear catalog and lists that miss two of its stars.
+
+    'in_gap' lies inside the lists' footprint and 'far' outside it; no list
+    detects either. The other stars sit at the corners and center of a
+    20 x 20 field and move with the catalog motions.
+
+    Returns
+    -------
+    ref : StarList
+        The catalog, with x0, y0, vx, vy, t0 and their errors.
+    lists : list of StarList
+        The lists, at epochs 2010, 2012, ...
+    """
+    names = np.array(['in_gap', 'far', 'c0', 'c1', 'c2', 'c3', 'c4'])
+    x0 = np.array([12.0, 40.0, 0.0, 20.0, 0.0, 20.0, 10.0])
+    y0 = np.array([8.0, 40.0, 0.0, 0.0, 20.0, 20.0, 10.0])
+    vx = np.array([0.01, 0.01, 0.02, -0.01, 0.0, 0.01, -0.02])
+    vy = np.array([-0.02, 0.0, 0.01, 0.0, -0.01, 0.02, 0.01])
+    t0 = 2012.0
+    n_stars = len(names)
+
+    # Build the catalog.
+    ref = starlists.StarList(
+        name=names, x=x0.copy(), y=y0.copy(), m=np.full(n_stars, 15.0),
+        xe=np.full(n_stars, 0.001), ye=np.full(n_stars, 0.001),
+        me=np.full(n_stars, 0.01),
+    )
+    ref['x0'] = x0
+    ref['y0'] = y0
+    ref['vx'] = vx
+    ref['vy'] = vy
+    ref['t0'] = np.full(n_stars, t0)
+    for col in ('x0_err', 'y0_err', 'vx_err', 'vy_err'):
+        ref[col] = np.full(n_stars, 0.001)
+
+    # Build the lists: only the field stars, at their moved positions.
+    seen = slice(2, None)
+    lists = []
+    for epoch in 2010.0 + 2.0 * np.arange(n_lists):
+        dt = epoch - t0
+        sl = starlists.StarList(
+            name=names[seen], x=x0[seen] + vx[seen] * dt,
+            y=y0[seen] + vy[seen] * dt, m=np.full(n_stars - 2, 15.0),
+            xe=np.full(n_stars - 2, 0.001), ye=np.full(n_stars - 2, 0.001),
+            me=np.full(n_stars - 2, 0.01),
+        )
+        sl.meta['list_time'] = float(epoch)
+        lists.append(sl)
+
+    return ref, lists
+
+
+def _run_unseen(keep_ref_orig, update_ref_orig, iters=2):
+    """
+    Fit _catalog_with_unseen_stars with MosaicToRef.
+
+    Parameters
+    ----------
+    keep_ref_orig : bool or str
+        Passed to MosaicToRef.
+    update_ref_orig : bool or str
+        Passed to MosaicToRef.
+    iters : int, optional
+        Number of iterations, by default 2.
+
+    Returns
+    -------
+    mosaic : MosaicToRef
+        The fitted mosaic.
+    snapshots : list of dict
+        The 'in_gap' row after each iteration's cleanup, or None where it
+        was gone: x0, vx, motion_model_used.
+    """
+    ref, lists = _catalog_with_unseen_stars()
+    snapshots = []
+
+    # Record the in_gap row at every callback.
+    def callback(table, nn):
+        names = np.asarray(table['name']).astype(str)
+        if 'in_gap' not in names:
+            snapshots.append(None)
+            return None
+        row = table[np.where(names == 'in_gap')[0][0]]
+        snapshots.append({'x0': row['x0'], 'vx': row['vx'],
+                          'motion_model_used': row['motion_model_used']})
+        return None
+
+    mosaic = align.MosaicToRef(
+        ref, lists, dr_tol=[0.1] * iters, dm_tol=None,
+        outlier_tol=[None] * iters, trans_class=transforms.PolyTransform,
+        trans_args={'order': 1}, init_guess_mode='name', mag_trans=False,
+        motion_models=['Empty', 'Fixed', 'Linear'],
+        update_ref_orig=update_ref_orig, keep_ref_orig=keep_ref_orig,
+        iter_callback=callback, verbose=False,
+    )
+    mosaic.fit()
+
+    return mosaic, snapshots
+
+
+@pytest.mark.parametrize('update_ref_orig', [True, 'periter', 'atend'])
+def test_keep_ref_orig_restores_then_empties(update_ref_orig):
+    """
+    With the catalog refit, an unseen star in the footprint survives the
+    iterations with its catalog values and comes out Empty.
+    """
+    mosaic, snapshots = _run_unseen('footprint', update_ref_orig)
+
+    # After each iteration the row is back at its catalog values.
+    for snap in snapshots[:-1]:
+        assert snap['x0'] == 12.0
+        assert snap['vx'] == 0.01
+        assert snap['motion_model_used'] == 'Linear'
+
+    # In the final catalog it is Empty, with no detections.
+    names = np.asarray(mosaic.ref_table['name']).astype(str)
+    row = mosaic.ref_table[np.where(names == 'in_gap')[0][0]]
+    assert row['n_detect'] == 0
+    assert row['motion_model_used'] == 'Empty'
+    assert np.isnan(row['x0']) and np.isnan(row['vx'])
+    assert np.isinf(row['x0_err']) and np.isinf(row['vx_err'])
+
+    # The star outside the footprint is removed, and recorded as such.
+    assert 'far' not in names
+    assert 'far' in mosaic.removed_rows[0]['name']
+    assert mosaic.ref_table.meta['n_kept_ref_orig'] == [1, 1, 1]
+    assert mosaic.ref_table.meta['n_removed_ref_orig'] == [1, 0, 0]
+
+    return None
+
+
+def test_keep_ref_orig_off_drops_unseen_rows():
+    """keep_ref_orig=False removes both unseen stars, as before."""
+    mosaic, snapshots = _run_unseen(False, True)
+    names = np.asarray(mosaic.ref_table['name']).astype(str)
+
+    # Both are gone after the first iteration.
+    assert snapshots[0] is None
+    assert 'in_gap' not in names and 'far' not in names
+
+    # The removal is recorded by name and counted.
+    removed = mosaic.removed_rows[0]
+    assert set(removed['name']) == {'in_gap', 'far'}
+    assert np.all(removed['ref_orig'])
+    assert mosaic.ref_table.meta['n_removed_ref_orig'] == [2, 0, 0]
+    assert mosaic.ref_table.meta['n_kept_ref_orig'] == [0, 0, 0]
+
+    return None
+
+
+def test_keep_ref_orig_true_keeps_rows_outside_footprint():
+    """keep_ref_orig=True keeps the unseen star outside every list too."""
+    mosaic, _ = _run_unseen(True, True)
+    names = np.asarray(mosaic.ref_table['name']).astype(str)
+
+    assert 'in_gap' in names and 'far' in names
+    assert mosaic.ref_table.meta['n_kept_ref_orig'] == [2, 2, 2]
+
+    return None
+
+
+def test_keep_ref_orig_with_held_catalog_keeps_catalog_values():
+    """Under update_ref_orig=False a kept unseen star keeps its catalog values."""
+    mosaic, _ = _run_unseen('footprint', False)
+    names = np.asarray(mosaic.ref_table['name']).astype(str)
+    row = mosaic.ref_table[np.where(names == 'in_gap')[0][0]]
+
+    assert row['n_detect'] == 0
+    assert row['motion_model_used'] == 'Linear'
+    assert row['x0'] == 12.0 and row['y0'] == 8.0
+    assert row['vx'] == 0.01 and row['vy'] == -0.02
+    assert 'far' not in names
+
+    return None
+
+
+def test_points_in_hulls():
+    """_points_in_hulls: inside, edge, outside and NaN points."""
+    from scipy.spatial import ConvexHull
+
+    square = ConvexHull(np.array([[0, 0], [1, 0], [0, 1], [1, 1]], dtype=float))
+    far_square = ConvexHull(np.array([[5, 5], [6, 5], [5, 6], [6, 6]], dtype=float))
+    x = np.array([0.5, 1.0, 1.5, np.nan, 5.5])
+    y = np.array([0.5, 0.5, 0.5, 0.5, 5.5])
+
+    inside = align._points_in_hulls(x, y, [square.equations, far_square.equations])
+    np.testing.assert_array_equal(inside, [True, True, False, False, True])
+
+    # No hulls: nothing is inside.
+    assert not np.any(align._points_in_hulls(x, y, []))
+
+    return None
+
+
+def test_keep_ref_orig_rejects_bad_value():
+    """keep_ref_orig accepts only False, True and 'footprint'."""
+    ref, lists = _catalog_with_unseen_stars()
+
+    with pytest.raises(ValueError, match='keep_ref_orig'):
+        align.MosaicToRef(ref, lists, dr_tol=[0.1], keep_ref_orig='all')
 
     return None
 
