@@ -147,6 +147,11 @@ Performance
 Bug fixes
 ---------
 
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
+  fails with ``UnboundLocalError`` when the run's ``fixed_params_dict`` holds
+  ``'t0'``. Each draw now holds t0 at the star's output ``t0`` in every case.
+  With ``boot_epochs_min > 0``, per-star arrays in ``fixed_params_dict`` are
+  cut to the bootstrapped rows, so they stay matched to the right stars.
 - In the iterations after the first, a reference star refit from a single
   epoch no longer keeps an inconsistent position. The fast path that
   averages such stars (``combine_lists_xym``) set ``x0``/``y0`` to the new

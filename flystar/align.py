@@ -3581,6 +3581,46 @@ class MosaicSelfRef(object):
 
         return
 
+    def boot_fixed_params(self, idx_good, t0_arr):
+        """
+        Fixed motion-model parameters for the bootstrap's velocity draws.
+
+        Parameters
+        ----------
+        idx_good : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            Rows of self.ref_table that enter the bootstrap.
+        t0_arr : array_like, shape = [idx_good.sum()]
+            Each bootstrapped star's output t0.
+
+        Returns
+        -------
+        fixed_params : dict
+            A copy of self.fixed_params_dict (or a new dict), with per-star
+            arrays cut to the bootstrapped rows and 't0' set to t0_arr.
+
+        Notes
+        -----
+        t0 is always fixed to each star's output t0, even when the run fixed
+        t0 itself: the column holds the value each fit used, which can differ
+        by star (reference stars keep the reference list's t0).
+        """
+
+        n_rows = len(self.ref_table)
+        fixed_params = {}
+
+        # Per-star arrays follow the rows the bootstrap keeps; scalars,
+        # strings and other-length values pass through unchanged.
+        for key, val in (self.fixed_params_dict or {}).items():
+            if (np.ndim(val) > 0) and (len(val) == n_rows):
+                fixed_params[key] = np.asarray(val)[idx_good]
+            else:
+                fixed_params[key] = val
+
+        # Hold t0 at each star's output t0.
+        fixed_params['t0'] = t0_arr
+
+        return fixed_params
+
     def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True):
         """
         Function to calculate bootstrap errors for the transformations as well
@@ -3698,6 +3738,12 @@ class MosaicSelfRef(object):
         run_min_epochs = getattr(self, 'min_epochs', None)
         motion_boot_min_epochs = np.max([mm.required_epochs(run_min_epochs)
                                          for mm in motion_model_list])
+
+        # Fixed parameters for the velocity draws. t0 is always each star's
+        # own output t0 (so we get a reasonable error on x0, y0), even when
+        # the run fixed t0: the column holds what the fit used, which can
+        # differ by star (e.g. reference stars keep the reference list's t0).
+        boot_fixed_params = self.boot_fixed_params(idx_good, t0_arr)
 
         ### IF MEMORY PROBLEMS HERE:
         ### DEFINE MEAN, STD VARIABLES AND BUILD THEM RATHER THAN SAVING FULL ARRAY
@@ -3861,19 +3907,11 @@ class MosaicSelfRef(object):
                 if 'motion_model_used' in ref_table.columns:
                     star_table['motion_model_input'] = ref_table['motion_model_used']
 
-                # Now, do proper motion calculation, making sure to fix t0 to the
-                # orig value (so we can get a reasonable error on x0, y0)
-                if self.fixed_params_dict is None:
-                    fixed_params_dict = {'t0': t0_arr}
-                elif 't0' not in self.fixed_params_dict.keys():
-                    fixed_params_dict = self.fixed_params_dict.copy()
-                    fixed_params_dict['t0'] = t0_arr
-
                 # The final choice (motion_model_used) is the ceiling; no
                 # models are compared, and the same gates apply.
                 star_table.fit_motion_models(
                     motion_models=self.motion_models,
-                    fixed_params_dict=fixed_params_dict,
+                    fixed_params_dict=boot_fixed_params,
                     weighting=self.vel_weighting,
                     absolute_sigma=self.absolute_sigma,
                     processes=processes,

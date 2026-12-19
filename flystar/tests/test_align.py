@@ -705,6 +705,60 @@ def test_bootstrap_errors_far_from_origin():
 
     return
 
+@pytest.mark.parametrize('boot_epochs_min', [-1, 2])
+def test_bootstrap_with_fixed_t0(boot_epochs_min):
+    """
+    The velocity bootstrap runs when the fit fixed t0 itself.
+
+    calc_bootstrap_errors left its fixed-parameter dict unset when
+    fixed_params_dict already held 't0', and failed with UnboundLocalError.
+    Each draw holds t0 at the star's output t0, which differs by star here:
+    reference stars keep the reference list's t0.
+    """
+    ref = Table.read(f'{test_data_path}/ref_vel.lis', format='ascii')
+    lists = [starlists.StarList.from_table(Table.read(f'{test_data_path}/{name}.lis', format='ascii'))
+             for name in ('E', 'F')]
+    msc = align.MosaicToRef(ref, lists, dr_tol=0.08, dm_tol=99,
+                            trans_class=transforms.PolyTransform, trans_args={'order': 2},
+                            mag_trans=False, trans_weights='both,var',
+                            motion_models=['Linear'], use_ref_new=False,
+                            update_ref_orig=False, init_guess_mode='name',
+                            fixed_params_dict={'t0': 2015.0}, verbose=False)
+    msc.fit()
+    t0_before = np.array(msc.ref_table['t0'])
+
+    # Runs, fills the velocity errors, and leaves the run's dict alone.
+    msc.calc_bootstrap_errors(n_boot=5, seed=42, boot_epochs_min=boot_epochs_min,
+                              verbose=False)
+    tab = msc.ref_table
+    assert msc.fixed_params_dict == {'t0': 2015.0}
+    np.testing.assert_array_equal(tab['t0'], t0_before)
+    assert np.any(np.isfinite(tab['vx_err_boot']))
+    assert np.any(np.isfinite(tab['x0_err_boot']))
+
+    return None
+
+
+def test_boot_fixed_params_follow_the_bootstrapped_rows():
+    """Per-star fixed parameters are cut to the rows the bootstrap keeps."""
+    msc = align.MosaicSelfRef.__new__(align.MosaicSelfRef)
+    msc.ref_table = Table({'x': np.zeros(4)})
+    msc.fixed_params_dict = {'t0': 2000.0, 'pa': np.arange(4.0),
+                             'obsLocation': 'earth', 'pair': [1.0, 2.0]}
+    idx_good = np.array([True, False, True, True])
+    t0_arr = np.array([1.0, 2.0, 3.0])
+
+    out = msc.boot_fixed_params(idx_good, t0_arr)
+
+    np.testing.assert_array_equal(out['pa'], [0.0, 2.0, 3.0])
+    np.testing.assert_array_equal(out['t0'], t0_arr)
+    assert out['obsLocation'] == 'earth'
+    assert out['pair'] == [1.0, 2.0]
+    assert msc.fixed_params_dict['t0'] == 2000.0
+
+    return None
+
+
 def test_calc_vel_in_bootstrap():
     """
     Check calc_vel_in_bootstrap performance in calc_bootstrap_errors()

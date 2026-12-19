@@ -548,7 +548,7 @@ Output and bookkeeping
      - Which starlist columns the iterations carry. ``None``: only the
        columns the alignment uses; the reference list's other columns are
        added to ``ref_table`` at the end. A list of names: those as well.
-       ``'all'``: every column, as before. See :ref:`extra-columns`.
+       ``'all'``: every column, as before. See :ref:`Extra columns <extra-columns>`.
    * - ``verbose``
      - ``True``
      - ``0``-``9``, or ``False``/``True`` for least/most.
@@ -760,7 +760,7 @@ A starlist's ``'use_in_trans'`` column
     star from subsequent transformations while keeping it in the output.
     During the iterations that table has only the alignment columns; a
     callback that reads another starlist column needs it in ``keep_columns``
-    (see :ref:`extra-columns`).
+    (see :ref:`Extra columns <extra-columns>`).
 
 .. code-block:: python
 
