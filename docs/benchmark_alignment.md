@@ -29,9 +29,17 @@ measure the cost of each new option. Rerun the measurements with
     `L100` change the number of lists, `x20` adds 20 extra float columns,
     and `toref` aligns to the full catalog with
     {class}`~flystar.align.MosaicToRef` and `update_ref_orig=True`.
-- **Not run:** the GC AO v1 data set, the 10{sup}`6`-star mosaics and the
-  runs on mulab4. The v1 data needs the external driver, and the other two
-  need mulab4.
+- **Not run here:** the 10{sup}`6`-star mosaics and the runs on mulab4. The
+  GC AO v1 data set was run on dragon; see
+  [The Galactic Center AO and speckle data](#gc-v1).
+- **Peak memory on macOS:** the peak resident set size overstates what the
+  fit needs. macOS leaves freed pages resident until it wants them back, so
+  RSS climbs through a fit even though the live data does not. The peak
+  physical footprint is the real figure. On `s4` the RSS peak is 1,154 MB
+  but the footprint peak is 300 MB (235 MB before the fit); on `s5` they
+  are 5,251 MB and 1,680 MB (498 MB before the fit). The ratios in the
+  tables below compare like with like, but the absolute RSS values are not
+  the memory a run needs.
 
 ## Final code against the baseline (B against A)
 
@@ -133,3 +141,68 @@ order. Every difference comes from a decided change:
   that the cleanup used to remove.
 - **No change with defaults:** items 5 and 7 on these data sets, and items 1,
   3, 2 and 8.
+
+(gc-v1)=
+## The Galactic Center AO and speckle data (v1)
+
+The GC project's v1 driver (`scripts/ao_flystar_toref_v1.py` in the GC
+astrometry repository), run unchanged with the code under test on its path.
+It aligns 100 starlists (26 speckle, 74 NIRC2) to `label_abs.dat` (4,585
+rows, 33 of them `Orbit` rows held fixed) with
+{class}`~flystar.align.MosaicToRef`, `update_ref_orig=False`,
+`use_ref_new=False`, `matching='chi2'`, name matching, three iterations and
+an order-2 `PolyTransform`.
+
+**Machine.** dragon: Intel Xeon W-3245 (16 cores), 192 GB, Python 3.14.6,
+NumPy 2.5.1, SciPy 1.18.0, Astropy 8.0.1. Another user's jobs held 24 of
+the 32 threads, and the load average rose from 20 to 60 during the runs,
+so absolute times vary by up to 2×. The runs alternated A, B and C, and only
+runs from the same round are compared.
+
+| Round | A fit (s) | B fit (s) | C fit (s) |
+|---|---|---|---|
+| 1 | 165 | 170 | 206 |
+| 2 | 296 | 300 | 302 |
+| 3 | 295 | 306 | 303 |
+
+- B is within 3% of A in rounds 2 and 3. Round 1 ran while the load was
+  changing.
+- The peak physical footprint is 652–669 MB for A and 661–680 MB for B. The
+  peak RSS is 3.0–4.7 GB for both.
+- C (`keep_columns='all'`) gives the same table as B, and takes the same time
+  within the noise: the AO lists have few columns beyond the ones the
+  alignment uses.
+- The bootstrap with 100 draws (`calc_vel_in_bootstrap=True`) takes 657 s
+  with A and 648 s with B.
+- Repeated runs of the same code give identical tables.
+
+**Output.** A reproduces the production v1 catalog (made with `fc417f9`)
+exactly. From A to B:
+
+- **Item 4 (`'footprint'`):** 141 more `label_abs` rows are kept (2,152
+  against 2,011). 134 of them are never detected; the driver's list-error
+  refit labels these `Empty`.
+- **Item 7 (same-name preference):** 52 `label_abs` stars gain detections
+  that A had put on added rows (S2-189 goes from 5 detections to 15). Their
+  catalog values do not change, since `update_ref_orig=False`. The driver's
+  refit from the transformed positions moves them by a median of 0.5–1.2 mas
+  in position and 0.5–0.9 mas/yr in velocity, and by at most 16 mas.
+- **Item 6 (unique names):** rows sharing a name drop from 43 to 0.
+- **PR #36:** of the rows added during the run (4,794 in A, 4,755 in B),
+  4,344 match within 5 mas at 2015.0, and 4,278 of these are identical.
+  About 400 on each side have no counterpart.
+
+**Where the time goes.** Under cProfile, the driver's `iter_callback`
+(`ReferenceUpdateTracker`) takes 242 s of the 405 s fit: for each of its 4
+calls it predicts the whole table once per distinct catalog `t0` (about
+1,800 times), Kepler orbits included. Of FlyStar's own 164 s, `gc.collect()`
+takes 34 s (300 calls at 113 ms), the per-list motion updates 37 s, matching
+26 s and adding rows 19 s. Without profiling, in the same round:
+
+| Variant of B | Fit (s), two runs |
+|---|---|
+| as is | 297, 322 |
+| `iter_callback=None` | 135, 139 |
+| `gc.freeze()` around `fit()` | 282, 286 |
+
+All three give identical tables.

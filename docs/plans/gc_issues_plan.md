@@ -474,7 +474,7 @@ None open.
 
 ## Final performance testing
 
-**Status (2026-12-18).** Run on the laptop against `50e5d8c`, at `9626d97`; results in `docs/benchmark_alignment.rst`, costs in each option's docstring, summary in `CHANGES.rst`. B passes both pass criteria. Not run: the v1 data set (needs the external driver), 10⁶-star mosaics and the mulab4 runs. Findings: A fails on the Gaia example with `update_ref_orig=True` (fixed by PR #36); `gc.collect()` takes 23–43% of the fit in both versions; adding `Linear` to F146 (0.2-day span) fragments the mosaic (2.8× the rows) unless `min_baseline` is set.
+**Status (2026-12-18).** Run on the laptop against `50e5d8c`, at `9626d97`; results in `docs/benchmark_alignment.md`, costs in each option's docstring, summary in `CHANGES.rst`. B passes both pass criteria. GC v1 (run on dragon, 2026-12-18, at `9b67657`): B within 3% of A in time and footprint; A reproduces the production v1 catalog; the A→B output changes come from items 4, 6, 7 and PR #36; the driver's `iter_callback` takes more than half the fit. Not run: 10⁶-star mosaics and the mulab4 runs. Findings: A fails on the Gaia example with `update_ref_orig=True` (fixed by PR #36); `gc.collect()` takes 23–43% of the fit in both versions; adding `Linear` to F146 (0.2-day span) fragments the mosaic (2.8× the rows) unless `min_baseline` is set.
 
 After all phases, measure the finished code against today's code: runtime, peak memory and table size, with every option at its default and each new option turned on. This reuses the benchmark from the performance check before Phases 2 and 3, and keeps it in the repository so it can be rerun before a release.
 
@@ -539,4 +539,4 @@ Also run B and H with `processes > 1` and `match_workers > 1`, to check that the
 
 ### Report
 
-Put the results table in `docs/benchmark_alignment.rst`, or in a section of `docs/alignment.rst`, with the machine and commit. Put a short summary in `CHANGES.rst`. If B misses a pass criterion, profile the stage that grew, and fix it before release or record why the cost is accepted.
+Put the results table in `docs/benchmark_alignment.md`, or in a section of `docs/alignment.rst`, with the machine and commit. Put a short summary in `CHANGES.rst`. If B misses a pass criterion, profile the stage that grew, and fix it before release or record why the cost is accepted.
