@@ -474,7 +474,7 @@ def is_named(names, exclude=('star',)):
 
 
 def same_name_candidates(i1, names1, names2, x1, y1, x2, y2, name_dr_tol,
-                         exclude=('star',), avail2=None,
+                         exclude=('star',), prefer2=None, avail2=None,
                          m1=None, m2=None, dm_tol=None):
     """
     For catalog-1 stars ``i1``, find the catalog-2 star with the same name.
@@ -482,7 +482,8 @@ def same_name_candidates(i1, names1, names2, x1, y1, x2, y2, name_dr_tol,
     Only names that are not anonymous (:func:`is_named`) and that occur once
     in catalog 1 take part. A catalog-2 star qualifies if it carries the same
     name, lies within ``name_dr_tol`` (and ``dm_tol``, if given) and is
-    flagged in ``avail2``. If several qualify, the nearest is chosen.
+    flagged in ``avail2``. If several qualify, ``prefer2`` rows win, then the
+    nearest.
 
     Parameters
     ----------
@@ -496,6 +497,8 @@ def same_name_candidates(i1, names1, names2, x1, y1, x2, y2, name_dr_tol,
         Largest separation for a same-name candidate, in the units of x1.
     exclude : tuple of str, optional
         Anonymous-name prefixes, by default ('star',).
+    prefer2 : array-like of bool or None, optional
+        Catalog-2 rows preferred among same-name candidates, by default None.
     avail2 : array-like of bool or None, optional
         Catalog-2 rows still free to be matched, by default None (all).
     m1, m2 : array-like of float or None, optional
@@ -518,6 +521,8 @@ def same_name_candidates(i1, names1, names2, x1, y1, x2, y2, name_dr_tol,
     ok2 = is_named(names2, exclude)
     if avail2 is not None:
         ok2 &= np.asarray(avail2, dtype=bool)
+    pref = (np.zeros(len(names2), dtype=bool) if prefer2 is None
+            else np.asarray(prefer2, dtype=bool))
 
     # Names that are unique (and not anonymous) in catalog 1.
     named1 = is_named(names1, exclude)
@@ -542,14 +547,87 @@ def same_name_candidates(i1, names1, names2, x1, y1, x2, y2, name_dr_tol,
         if not good.any():
             continue
         jj, dr = jj[good], dr[good]
+        if pref[jj].any():
+            dr = np.where(pref[jj], dr, np.inf)
         out[kk] = jj[np.argmin(dr)]
 
     return out
 
 
+# Per-star match status, as match(return_status=True) reports it.
+MATCH_STATUS = ('matched', 'ambiguous', 'unmatched')
+
+
+def candidate_mask(x1, y1, m1, x2, y2, m2, i2_match, dm_tol):
+    """
+    Which catalog-1 stars have at least one candidate inside the hard gates.
+
+    Parameters
+    ----------
+    x1, y1, m1, x2, y2, m2 : numpy arrays of float
+        The two catalogs, on a common system.
+    i2_match : list of lists
+        Catalog-2 indices within dr_tol of each catalog-1 star, from the
+        KD-tree radius query.
+    dm_tol : float or None
+        Magnitude gate; None places none.
+
+    Returns
+    -------
+    has_candidate : numpy array, dtype=bool, shape = [len(x1)]
+        True where some candidate has finite offsets and, with dm_tol,
+        ``abs(dm) < dm_tol``.
+    """
+    n_cand = np.array([len(c) for c in i2_match], dtype=int)
+    has_candidate = np.zeros(len(x1), dtype=bool)
+    if n_cand.sum() == 0:
+        return has_candidate
+
+    # Every (catalog-1, catalog-2) candidate pair.
+    pair_i = np.repeat(np.arange(len(x1)), n_cand)
+    pair_j = np.fromiter(itertools.chain.from_iterable(i2_match), dtype=int,
+                         count=int(n_cand.sum()))
+
+    # The same gates match_chi2 applies before scoring.
+    good = np.isfinite(x2[pair_j] - x1[pair_i]) & np.isfinite(y2[pair_j] - y1[pair_i])
+    if dm_tol is not None:
+        dm = m2[pair_j] - m1[pair_i]
+        good &= np.isfinite(dm) & (np.abs(dm) < dm_tol)
+
+    has_candidate[pair_i[good]] = True
+
+    return has_candidate
+
+
+def match_status(n1, idxs1, has_candidate):
+    """
+    Label each catalog-1 star matched, ambiguous or unmatched.
+
+    Parameters
+    ----------
+    n1 : int
+        Number of catalog-1 stars.
+    idxs1 : numpy array of int
+        Matched catalog-1 indices.
+    has_candidate : numpy array, dtype=bool, shape = [n1]
+        Stars with a candidate inside the hard gates (see candidate_mask).
+
+    Returns
+    -------
+    status : numpy array of str, shape = [n1]
+        'matched' for the stars in idxs1; 'ambiguous' for the others that
+        had a candidate (it went to another star, or no candidate won
+        clearly); 'unmatched' for stars with no candidate.
+    """
+    status = np.where(has_candidate, 'ambiguous', 'unmatched').astype('U9')
+    status[np.asarray(idxs1, dtype=int)] = 'matched'
+
+    return status
+
+
 def match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
                dchi2_tol=9.0, sigma_pos=None, sigma_mag=None, verbose=True,
-               names=None):
+               names=None, return_status=False):
     r"""
     Resolve candidate matches by chi^2, keeping only reciprocal best pairs.
 
@@ -596,12 +674,18 @@ def match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
         unambiguous pairs of these two catalogs -- no error columns needed, by default 9.0.
     names : dict or None, optional
         Name tie-breaker settings from :func:`match` (keys names1, names2,
-        name_dr_tol, name_exclude). None (default) disables it.
+        name_dr_tol, name_exclude, name_prefer2). None (default) disables it.
+    return_status : bool, optional
+        Also return each catalog-1 star's status, by default False.
 
     Returns
     ----------
     idxs1, idxs2, dr, dm : arrays
         As match().
+    status : numpy array of str, shape = [len(x1)]
+        Only with return_status=True: 'matched', 'ambiguous' (a candidate
+        passed the gates, but no pair was kept: the contested stars) or
+        'unmatched' (no candidate). See :func:`match_status`.
 
     Notes
     -----
@@ -618,10 +702,15 @@ def match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
     n_cand = np.array([len(c) for c in i2_match])
     n_pairs_total = int(n_cand.sum())
 
+    # No candidates: nothing matched, every star unmatched.
+    empty_i = np.zeros(0, dtype=int)
+    empty_f = np.zeros(0, dtype=float)
+    no_match = (empty_i, empty_i, empty_f, empty_f)
+    if return_status:
+        no_match = no_match + (np.full(len(x1), 'unmatched', dtype='U9'),)
+
     if n_pairs_total == 0:
-        empty_i = np.zeros(0, dtype=int)
-        empty_f = np.zeros(0, dtype=float)
-        return empty_i, empty_i, empty_f, empty_f
+        return no_match
 
     pair_i = np.repeat(np.arange(len(x1)), n_cand)
     pair_j = np.fromiter(itertools.chain.from_iterable(i2_match), dtype=int,
@@ -642,9 +731,11 @@ def match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
     dx, dy, dm = dx[good], dy[good], dm[good]
 
     if len(pair_i) == 0:
-        empty_i = np.zeros(0, dtype=int)
-        empty_f = np.zeros(0, dtype=float)
-        return empty_i, empty_i, empty_f, empty_f
+        return no_match
+
+    # Stars with a candidate inside the gates, for the status.
+    has_candidate = np.zeros(len(x1), dtype=bool)
+    has_candidate[pair_i] = True
 
     if sigma_pos is None or sigma_mag is None:
         auto_pos, auto_mag = calibrate_match_scales(
@@ -691,7 +782,7 @@ def match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
         j_nm = same_name_candidates(
             i_amb, names['names1'], names['names2'], x1, y1, x2, y2,
             names['name_dr_tol'], exclude=names['name_exclude'],
-            avail2=avail2, m1=m1, m2=m2,
+            prefer2=names['name_prefer2'], avail2=avail2, m1=m1, m2=m2,
             dm_tol=dm_tol)
         tb = j_nm >= 0
         if verbose > 2:
@@ -700,22 +791,28 @@ def match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
         idxs1 = np.concatenate([idxs1, i_amb[tb]]).astype(int)
         idxs2 = np.concatenate([idxs2, j_nm[tb]]).astype(int)
 
-        return (idxs1, idxs2, np.hypot(x2[idxs2] - x1[idxs1], y2[idxs2] - y1[idxs1]),
-                m2[idxs2] - m1[idxs1])
+        out = (idxs1, idxs2, np.hypot(x2[idxs2] - x1[idxs1], y2[idxs2] - y1[idxs1]),
+               m2[idxs2] - m1[idxs1])
+    else:
+        out = (idxs1, idxs2, np.hypot(dx[keep], dy[keep]), dm[keep])
 
-    return idxs1, idxs2, np.hypot(dx[keep], dy[keep]), dm[keep]
+    if return_status:
+        out = out + (match_status(len(x1), out[0], has_candidate),)
+
+    return out
 
 
 def match_name_override(x1, y1, m1, x2, y2, m2, dr_tol, names1, names2,
-                        name_dr_tol, name_exclude=('star',),
+                        name_dr_tol, name_exclude=('star',), name_prefer2=None,
                         dm_tol=None, workers=1, verbose=True, matching='chi2',
-                        dchi2_tol=9.0, sigma_pos=None, sigma_mag=None):
+                        dchi2_tol=9.0, sigma_pos=None, sigma_mag=None,
+                        return_status=False):
     """
     Pair same-name stars first, then match the rest by position.
 
     A catalog-1 star whose name is not anonymous (:func:`is_named`) and is
     unique in catalog 1 is paired with the same-name catalog-2 star within
-    ``name_dr_tol`` (nearest first). These
+    ``name_dr_tol`` (``name_prefer2`` rows first, then the nearest). These
     name pairs ignore dr_tol and dm_tol. They are removed from both
     catalogs, and :func:`match` matches the remaining stars by position.
 
@@ -731,13 +828,20 @@ def match_name_override(x1, y1, m1, x2, y2, m2, dr_tol, names1, names2,
         Largest separation for a name pair, in the units of x1.
     name_exclude : tuple of str, optional
         Anonymous-name prefixes, by default ('star',).
+    name_prefer2 : array-like of bool or None, optional
+        Preferred catalog-2 rows among same-name candidates, by default None.
     dm_tol, workers, verbose, matching, dchi2_tol, sigma_pos, sigma_mag
         Passed to :func:`match` for the positional matching only.
+    return_status : bool, optional
+        Also return each catalog-1 star's status, by default False.
 
     Returns
     -------
     idx1, idx2, dr, dm : arrays
         As :func:`match`; the name pairs come first.
+    status : numpy array of str, shape = [len(x1)]
+        Only with return_status=True: 'matched' for name pairs and positional
+        matches; for the rest, the status of the positional matching.
     """
     x1 = np.asarray(x1, dtype=float)
     y1 = np.asarray(y1, dtype=float)
@@ -749,19 +853,27 @@ def match_name_override(x1, y1, m1, x2, y2, m2, dr_tol, names1, names2,
     i_named = np.flatnonzero(is_named(names1, name_exclude))
     j_nm = same_name_candidates(i_named, names1, names2, x1, y1, x2, y2,
                                 name_dr_tol, exclude=name_exclude,
-                                )
+                                prefer2=name_prefer2)
     ok = j_nm >= 0
     in1, in2 = i_named[ok], j_nm[ok]
 
     r1 = np.setdiff1d(np.arange(len(x1)), in1)
     r2 = np.setdiff1d(np.arange(len(x2)), in2)
     p1 = p2 = np.zeros(0, dtype=int)
+
+    # Stars left after the name pairs start unmatched.
+    status = np.full(len(x1), 'unmatched', dtype='U9')
+    status[in1] = 'matched'
+
+    # Match the rest by position.
     if np.isfinite(x1[r1]).any() and np.isfinite(x2[r2]).any():
-        p1, p2, _, _ = match(x1[r1], y1[r1], m1[r1], x2[r2], y2[r2], m2[r2],
-                             dr_tol, dm_tol=dm_tol, workers=workers,
-                             verbose=verbose, matching=matching,
-                             dchi2_tol=dchi2_tol, sigma_pos=sigma_pos,
-                             sigma_mag=sigma_mag)
+        out = match(x1[r1], y1[r1], m1[r1], x2[r2], y2[r2], m2[r2],
+                    dr_tol, dm_tol=dm_tol, workers=workers,
+                    verbose=verbose, matching=matching,
+                    dchi2_tol=dchi2_tol, sigma_pos=sigma_pos,
+                    sigma_mag=sigma_mag, return_status=True)
+        p1, p2 = out[0], out[1]
+        status[r1] = out[4]
     if verbose > 2:
         print(f'    name override: {len(in1)} name pairs (gate {name_dr_tol:.5f}), '
               f'{len(p1)} positional matches')
@@ -771,13 +883,16 @@ def match_name_override(x1, y1, m1, x2, y2, m2, dr_tol, names1, names2,
     dr = np.hypot(x2[idx2] - x1[idx1], y2[idx2] - y1[idx1])
     dm = m2[idx2] - m1[idx1]
 
+    if return_status:
+        return idx1, idx2, dr, dm, status
+
     return idx1, idx2, dr, dm
 
 
 def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
           matching='chi2', dchi2_tol=9.0, sigma_pos=None, sigma_mag=None,
           names1=None, names2=None, name_dr_tol=None, name_exclude=('star',),
-          name_mode='override'):
+          name_prefer2=None, name_mode='override', return_status=False):
     """
     Finds matches between two different catalogs. No transformations are done and it
     is assumed that the two catalogs are already on the same coordinate system
@@ -853,10 +968,15 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
     name_exclude : tuple of str, optional
         Names starting with any of these strings are anonymous and never
         matched by name, by default ('star',).
+    name_prefer2 : array-like of bool or None, optional
+        Catalog-2 rows preferred when several share a name (e.g. original
+        reference rows), by default None.
     name_mode : {'override', 'tiebreak'}, optional
         'override' (default): name pairs are made first and override the
         dr_tol/dm_tol checks. 'tiebreak': java align's rule, names only
         decide ambiguous matches. See Notes.
+    return_status : bool, optional
+        Also return one status per catalog-1 star, by default False.
 
     Returns
     -------
@@ -870,6 +990,23 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
         Distance between the matches.
     dm : float array
         Delta-mag between the matches. (m1 - m2)
+    status : str array, shape = [len(x1)]
+        Only with return_status=True. For each catalog-1 star:
+
+        'matched'
+            In idx1.
+        'ambiguous'
+            At least one catalog-2 star passed the hard gates (dr_tol,
+            and dm_tol if set), but no match was kept. With 'chi2' the star
+            had no reciprocal best pair that won by dchi2_tol (the contested
+            stars of :func:`match_chi2`). With 'legacy' its nearest candidate
+            in position was not its nearest in magnitude, or it lost a
+            catalog-2 star claimed by several catalog-1 stars (the confused
+            duplicates).
+        'unmatched'
+            No candidate passed the hard gates.
+
+        Name pairs count as matched. See :data:`MATCH_STATUS`.
 
     Raises
     ------
@@ -907,17 +1044,17 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
         if name_mode == 'override':
             return match_name_override(
                 x1, y1, m1, x2, y2, m2, dr_tol, names1, names2, name_dr_tol,
-                name_exclude=name_exclude,
+                name_exclude=name_exclude, name_prefer2=name_prefer2,
                 dm_tol=dm_tol, workers=workers, verbose=verbose,
                 matching=matching, dchi2_tol=dchi2_tol, sigma_pos=sigma_pos,
-                sigma_mag=sigma_mag)
+                sigma_mag=sigma_mag, return_status=return_status)
         elif name_mode != 'tiebreak':
             raise ValueError("name_mode must be 'override' or 'tiebreak', got "
                              f"{name_mode!r}")
         name_opts = {'names1': names1, 'names2': names2,
                      'name_dr_tol': name_dr_tol,
                      'name_exclude': tuple(name_exclude),
-                     }
+                     'name_prefer2': name_prefer2}
     else:
         name_opts = None
 
@@ -969,7 +1106,7 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
         return match_chi2(x1, y1, m1, x2, y2, m2, i2_match, dr_tol, dm_tol,
                           dchi2_tol=dchi2_tol, sigma_pos=sigma_pos,
                           sigma_mag=sigma_mag, verbose=verbose,
-                          names=name_opts)
+                          names=name_opts, return_status=return_status)
     elif matching != 'legacy':
         raise ValueError(f"matching must be 'legacy' or 'chi2', got {matching!r}")
 
@@ -1054,7 +1191,7 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
         i_amb = np.concatenate(amb1).astype(int)
         j_nm = same_name_candidates(i_amb, names1, names2, x1, y1, x2, y2,
                                     name_dr_tol, exclude=name_exclude,
-                                    m1=m1, m2=m2,
+                                    prefer2=name_prefer2, m1=m1, m2=m2,
                                     dm_tol=dm_tol)
         tb = j_nm >= 0
         idxs1[i_amb[tb]] = i_amb[tb]
@@ -1105,6 +1242,11 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
     idxs2 = idxs2[keep]
     dr = dr[keep]
     dm = dm[keep]
+
+    # Status: stars with a candidate that kept no match are ambiguous.
+    if return_status:
+        has_candidate = candidate_mask(x1, y1, m1, x2, y2, m2, i2_match, dm_tol)
+        return idxs1, idxs2, dr, dm, match_status(len(x1), idxs1, has_candidate)
 
     return idxs1, idxs2, dr, dm
 

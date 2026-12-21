@@ -1,0 +1,903 @@
+# %ECSV 1.0
+# ---
+# datatype:
+# - name: solution_id
+#   datatype: int64
+#   description: Solution Identifier
+#   meta: !!omap
+#   - {ucd: meta.version}
+# - name: designation
+#   datatype: string
+#   description: Unique source designation (unique across all Data Releases)
+#   meta: !!omap
+#   - {ucd: meta.id;meta.main}
+#   - {_votable_string_dtype: char}
+#   - {_votable_arraysize: '*'}
+#   subtype: json
+# - name: source_id
+#   datatype: int64
+#   description: Unique source identifier (unique within a particular Data Release)
+#   meta: !!omap
+#   - {ucd: meta.id}
+# - name: random_index
+#   datatype: int64
+#   description: Random index for use when selecting subsets
+#   meta: !!omap
+#   - {ucd: meta.code}
+# - name: ref_epoch
+#   unit: yr
+#   datatype: float64
+#   description: Reference epoch
+#   meta: !!omap
+#   - {ucd: meta.ref;time.epoch}
+#   - {utype: 'stc:AstroCoords.Time.TimeInstant'}
+# - name: ra
+#   unit: deg
+#   datatype: float64
+#   description: Right ascension
+#   meta: !!omap
+#   - {ucd: pos.eq.ra;meta.main}
+#   - {utype: 'stc:AstroCoords.Position3D.Value3.C1'}
+# - name: ra_error
+#   unit: mas
+#   datatype: float32
+#   description: Standard error of right ascension
+#   meta: !!omap
+#   - {ucd: stat.error;pos.eq.ra}
+#   - {utype: 'stc:AstroCoords.Position3D.Error3.C1'}
+# - name: dec
+#   unit: deg
+#   datatype: float64
+#   description: Declination
+#   meta: !!omap
+#   - {ucd: pos.eq.dec;meta.main}
+#   - {utype: 'stc:AstroCoords.Position3D.Value3.C2'}
+# - name: dec_error
+#   unit: mas
+#   datatype: float32
+#   description: Standard error of declination
+#   meta: !!omap
+#   - {ucd: stat.error;pos.eq.dec}
+#   - {utype: 'stc:AstroCoords.Position3D.Error3.C2'}
+# - name: parallax
+#   unit: mas
+#   datatype: float64
+#   description: Parallax
+#   meta: !!omap
+#   - {ucd: pos.parallax.trig}
+# - name: parallax_error
+#   unit: mas
+#   datatype: float32
+#   description: Standard error of parallax
+#   meta: !!omap
+#   - {ucd: stat.error;pos.parallax.trig}
+# - name: parallax_over_error
+#   datatype: float32
+#   description: Parallax divided by its standard error
+#   meta: !!omap
+#   - {ucd: stat.snr;pos.parallax.trig}
+# - name: pm
+#   unit: mas / yr
+#   datatype: float32
+#   description: Total proper motion
+#   meta: !!omap
+#   - {ucd: pos.pm;pos.eq}
+# - name: pmra
+#   unit: mas / yr
+#   datatype: float64
+#   description: Proper motion in right ascension direction
+#   meta: !!omap
+#   - {ucd: pos.pm;pos.eq.ra}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Value3.C1'}
+# - name: pmra_error
+#   unit: mas / yr
+#   datatype: float32
+#   description: Standard error of proper motion in right ascension direction
+#   meta: !!omap
+#   - {ucd: stat.error;pos.pm;pos.eq.ra}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Error3.C1'}
+# - name: pmdec
+#   unit: mas / yr
+#   datatype: float64
+#   description: Proper motion in declination direction
+#   meta: !!omap
+#   - {ucd: pos.pm;pos.eq.dec}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Value3.C2'}
+# - name: pmdec_error
+#   unit: mas / yr
+#   datatype: float32
+#   description: Standard error of proper motion in declination direction
+#   meta: !!omap
+#   - {ucd: stat.error;pos.pm;pos.eq.dec}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Error3.C2'}
+# - name: ra_dec_corr
+#   datatype: float32
+#   description: Correlation between right ascension and declination
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: ra_parallax_corr
+#   datatype: float32
+#   description: Correlation between right ascension and parallax
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: ra_pmra_corr
+#   datatype: float32
+#   description: Correlation between right ascension and proper motion in right ascension
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: ra_pmdec_corr
+#   datatype: float32
+#   description: Correlation between right ascension and proper motion in declination
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: dec_parallax_corr
+#   datatype: float32
+#   description: Correlation between declination and parallax
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: dec_pmra_corr
+#   datatype: float32
+#   description: Correlation between declination and proper motion in right ascension
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: dec_pmdec_corr
+#   datatype: float32
+#   description: Correlation between declination and proper motion in declination
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: parallax_pmra_corr
+#   datatype: float32
+#   description: Correlation between parallax and proper motion in right ascension
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: parallax_pmdec_corr
+#   datatype: float32
+#   description: Correlation between parallax and proper motion in declination
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: pmra_pmdec_corr
+#   datatype: float32
+#   description: Correlation between proper motion in right ascension and proper motion in declination
+#   meta: !!omap
+#   - {ucd: stat.correlation}
+# - name: astrometric_n_obs_al
+#   datatype: int16
+#   description: Total number of observations in the along-scan (AL) direction
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: astrometric_n_obs_ac
+#   datatype: int16
+#   description: Total number of observations in the across-scan (AC) direction
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: astrometric_n_good_obs_al
+#   datatype: int16
+#   description: Number of good observations in the along-scan (AL) direction
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: astrometric_n_bad_obs_al
+#   datatype: int16
+#   description: Number of bad observations in the along-scan (AL) direction
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: astrometric_gof_al
+#   datatype: float32
+#   description: Goodness of fit statistic of model wrt along-scan observations
+#   meta: !!omap
+#   - {ucd: stat.fit.goodness}
+# - name: astrometric_chi2_al
+#   datatype: float32
+#   description: AL chi-square value
+#   meta: !!omap
+#   - {ucd: stat.fit.chi2}
+# - name: astrometric_excess_noise
+#   unit: mas
+#   datatype: float32
+#   description: Excess noise of the source
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: astrometric_excess_noise_sig
+#   datatype: float32
+#   description: Significance of excess noise
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: astrometric_params_solved
+#   datatype: int16
+#   description: Which parameters have been solved for?
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: astrometric_primary_flag
+#   datatype: bool
+#   description: Primary or seconday
+#   meta: !!omap
+#   - {ucd: meta.code}
+# - name: nu_eff_used_in_astrometry
+#   unit: 1 / um
+#   datatype: float32
+#   description: Effective wavenumber of the source used in the astrometric solution
+#   meta: !!omap
+#   - {ucd: em.wavenumber}
+# - name: pseudocolour
+#   unit: 1 / um
+#   datatype: float32
+#   description: Astrometrically estimated pseudocolour of the source
+#   meta: !!omap
+#   - {ucd: em.wavenumber}
+# - name: pseudocolour_error
+#   unit: 1 / um
+#   datatype: float32
+#   description: Standard error of the pseudocolour of the source
+#   meta: !!omap
+#   - {ucd: stat.error;em.wavenumber}
+# - name: ra_pseudocolour_corr
+#   datatype: float32
+#   description: Correlation between right ascension and pseudocolour
+#   meta: !!omap
+#   - {ucd: stat.correlation;em.wavenumber;pos.eq.ra}
+# - name: dec_pseudocolour_corr
+#   datatype: float32
+#   description: Correlation between declination and pseudocolour
+#   meta: !!omap
+#   - {ucd: stat.correlation;em.wavenumber;pos.eq.dec}
+# - name: parallax_pseudocolour_corr
+#   datatype: float32
+#   description: Correlation between parallax and pseudocolour
+#   meta: !!omap
+#   - {ucd: stat.correlation;em.wavenumber;pos.parallax}
+# - name: pmra_pseudocolour_corr
+#   datatype: float32
+#   description: Correlation between proper motion in right asension and pseudocolour
+#   meta: !!omap
+#   - {ucd: stat.correlation;em.wavenumber;pos.pm;pos.eq.ra}
+# - name: pmdec_pseudocolour_corr
+#   datatype: float32
+#   description: Correlation between proper motion in declination and pseudocolour
+#   meta: !!omap
+#   - {ucd: stat.correlation;em.wavenumber;pos.pm;pos.eq.dec}
+# - name: astrometric_matched_transits
+#   datatype: int16
+#   description: Matched FOV transits used in the AGIS solution
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: visibility_periods_used
+#   datatype: int16
+#   description: Number of visibility periods used in Astrometric solution
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: astrometric_sigma5d_max
+#   unit: mas
+#   datatype: float32
+#   description: The longest semi-major axis of the 5-d error ellipsoid
+#   meta: !!omap
+#   - {ucd: stat;pos.errorEllipse}
+# - name: matched_transits
+#   datatype: int16
+#   description: The number of transits matched to this source
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: new_matched_transits
+#   datatype: int16
+#   description: The number of transits newly incorporated into an existing source in the current cycle
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: matched_transits_removed
+#   datatype: int16
+#   description: The number of transits removed from an existing source in the current cycle
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: ipd_gof_harmonic_amplitude
+#   datatype: float32
+#   description: Amplitude of the IPD GoF versus position angle of scan
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: ipd_gof_harmonic_phase
+#   unit: deg
+#   datatype: float32
+#   description: Phase of the IPD GoF versus position angle of scan
+#   meta: !!omap
+#   - {ucd: pos.posAng;stat.value}
+# - name: ipd_frac_multi_peak
+#   datatype: int16
+#   description: Percent of successful-IPD windows with more than one peak
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: ipd_frac_odd_win
+#   datatype: int16
+#   description: Percent of transits with truncated windows or multiple gate
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: ruwe
+#   datatype: float32
+#   description: Renormalised unit weight error
+#   meta: !!omap
+#   - {ucd: stat.error}
+# - name: scan_direction_strength_k1
+#   datatype: float32
+#   description: Degree of concentration of scan directions across the source
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: scan_direction_strength_k2
+#   datatype: float32
+#   description: Degree of concentration of scan directions across the source
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: scan_direction_strength_k3
+#   datatype: float32
+#   description: Degree of concentration of scan directions across the source
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: scan_direction_strength_k4
+#   datatype: float32
+#   description: Degree of concentration of scan directions across the source
+#   meta: !!omap
+#   - {ucd: stat.value}
+# - name: scan_direction_mean_k1
+#   unit: deg
+#   datatype: float32
+#   description: Mean position angle of scan directions across the source
+#   meta: !!omap
+#   - {ucd: pos.posAng;stat.mean}
+# - name: scan_direction_mean_k2
+#   unit: deg
+#   datatype: float32
+#   description: Mean position angle of scan directions across the source
+#   meta: !!omap
+#   - {ucd: pos.posAng;stat.mean}
+# - name: scan_direction_mean_k3
+#   unit: deg
+#   datatype: float32
+#   description: Mean position angle of scan directions across the source
+#   meta: !!omap
+#   - {ucd: pos.posAng;stat.mean}
+# - name: scan_direction_mean_k4
+#   unit: deg
+#   datatype: float32
+#   description: Mean position angle of scan directions across the source
+#   meta: !!omap
+#   - {ucd: pos.posAng;stat.mean}
+# - name: duplicated_source
+#   datatype: bool
+#   description: Source with multiple source identifiers
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: phot_g_n_obs
+#   datatype: int16
+#   description: Number of observations contributing to G photometry
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_g_mean_flux
+#   unit: electron / s
+#   datatype: float64
+#   description: G-band mean flux
+#   meta: !!omap
+#   - {ucd: phot.flux;em.opt}
+# - name: phot_g_mean_flux_error
+#   unit: electron / s
+#   datatype: float32
+#   description: Error on G-band mean flux
+#   meta: !!omap
+#   - {ucd: stat.error;phot.flux;em.opt}
+# - name: phot_g_mean_flux_over_error
+#   datatype: float32
+#   description: G-band mean flux divided by its error
+#   meta: !!omap
+#   - {ucd: stat.snr;phot.flux;em.opt}
+# - name: phot_g_mean_mag
+#   unit: mag
+#   datatype: float32
+#   description: G-band mean magnitude
+#   meta: !!omap
+#   - {ucd: phot.mag;em.opt}
+# - name: phot_bp_n_obs
+#   datatype: int16
+#   description: Number of observations contributing to BP photometry
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_bp_mean_flux
+#   unit: electron / s
+#   datatype: float64
+#   description: Integrated BP mean flux
+#   meta: !!omap
+#   - {ucd: phot.flux;em.opt.B}
+# - name: phot_bp_mean_flux_error
+#   unit: electron / s
+#   datatype: float32
+#   description: Error on the integrated BP mean flux
+#   meta: !!omap
+#   - {ucd: stat.error;phot.flux;em.opt.B}
+# - name: phot_bp_mean_flux_over_error
+#   datatype: float32
+#   description: Integrated BP mean flux divided by its error
+#   meta: !!omap
+#   - {ucd: stat.snr;phot.flux;em.opt.B}
+# - name: phot_bp_mean_mag
+#   unit: mag
+#   datatype: float32
+#   description: Integrated BP mean magnitude
+#   meta: !!omap
+#   - {ucd: phot.mag;em.opt.B}
+# - name: phot_rp_n_obs
+#   datatype: int16
+#   description: Number of observations contributing to RP photometry
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_rp_mean_flux
+#   unit: electron / s
+#   datatype: float64
+#   description: Integrated RP mean flux
+#   meta: !!omap
+#   - {ucd: phot.flux;em.opt.R}
+# - name: phot_rp_mean_flux_error
+#   unit: electron / s
+#   datatype: float32
+#   description: Error on the integrated RP mean flux
+#   meta: !!omap
+#   - {ucd: stat.error;phot.flux;em.opt.R}
+# - name: phot_rp_mean_flux_over_error
+#   datatype: float32
+#   description: Integrated RP mean flux divided by its error
+#   meta: !!omap
+#   - {ucd: stat.snr;phot.flux;em.opt.R}
+# - name: phot_rp_mean_mag
+#   unit: mag
+#   datatype: float32
+#   description: Integrated RP mean magnitude
+#   meta: !!omap
+#   - {ucd: phot.mag;em.opt.R}
+# - name: phot_bp_rp_excess_factor
+#   datatype: float32
+#   description: BP/RP excess factor
+#   meta: !!omap
+#   - {ucd: arith.factor;phot.flux;em.opt}
+# - name: phot_bp_n_contaminated_transits
+#   datatype: int16
+#   description: Number of BP contaminated transits
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_bp_n_blended_transits
+#   datatype: int16
+#   description: Number of BP blended transits
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_rp_n_contaminated_transits
+#   datatype: int16
+#   description: Number of RP contaminated transits
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_rp_n_blended_transits
+#   datatype: int16
+#   description: Number of RP blended transits
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: phot_proc_mode
+#   datatype: int16
+#   description: Photometry processing mode
+#   meta: !!omap
+#   - {ucd: meta.code}
+# - name: bp_rp
+#   unit: mag
+#   datatype: float32
+#   description: BP - RP colour
+#   meta: !!omap
+#   - {ucd: phot.color;em.opt.B;em.opt.R}
+# - name: bp_g
+#   unit: mag
+#   datatype: float32
+#   description: BP - G colour
+#   meta: !!omap
+#   - {ucd: phot.color;em.opt.B;em.opt}
+# - name: g_rp
+#   unit: mag
+#   datatype: float32
+#   description: G - RP colour
+#   meta: !!omap
+#   - {ucd: phot.color;em.opt;em.opt.R}
+# - name: radial_velocity
+#   unit: km / s
+#   datatype: float32
+#   description: Radial velocity
+#   meta: !!omap
+#   - {ucd: spect.dopplerVeloc.opt;em.opt.I}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Value3.C3'}
+# - name: radial_velocity_error
+#   unit: km / s
+#   datatype: float32
+#   description: Radial velocity error
+#   meta: !!omap
+#   - {ucd: stat.error;spect.dopplerVeloc.opt;em.opt.I}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Error3.C3'}
+# - name: rv_method_used
+#   datatype: int16
+#   description: Method used to obtain the radial velocity
+#   meta: !!omap
+#   - {ucd: meta.code.class}
+# - name: rv_nb_transits
+#   datatype: int16
+#   description: Number of transits used to compute the radial velocity
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: rv_nb_deblended_transits
+#   datatype: int16
+#   description: Number of valid transits that have undergone deblending
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: rv_visibility_periods_used
+#   datatype: int16
+#   description: Number of visibility periods used to estimate the radial velocity
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: rv_expected_sig_to_noise
+#   datatype: float32
+#   description: Expected signal to noise ratio in the combination of the spectra used to obtain the radial velocity
+#   meta: !!omap
+#   - {ucd: stat.snr}
+# - name: rv_renormalised_gof
+#   datatype: float32
+#   description: Radial velocity renormalised goodness of fit
+#   meta: !!omap
+#   - {ucd: stat.fit.goodness}
+# - name: rv_chisq_pvalue
+#   datatype: float32
+#   description: P-value for constancy based on a chi-squared criterion
+#   meta: !!omap
+#   - {ucd: stat.fit.param}
+# - name: rv_time_duration
+#   unit: d
+#   datatype: float32
+#   description: Time coverage of the radial velocity time series
+#   meta: !!omap
+#   - {ucd: time.duration}
+# - name: rv_amplitude_robust
+#   unit: km / s
+#   datatype: float32
+#   description: Total amplitude in the radial velocity time series after outlier removal
+#   meta: !!omap
+#   - {ucd: stat.error;spect.dopplerVeloc.opt;em.opt.I}
+# - name: rv_template_teff
+#   unit: K
+#   datatype: float32
+#   description: Teff of the template used to compute the radial velocity
+#   meta: !!omap
+#   - {ucd: stat.fit.param}
+# - name: rv_template_logg
+#   unit: log(cm.s**-2)
+#   datatype: float32
+#   description: Logg of the template used to compute the radial velocity
+#   meta: !!omap
+#   - {ucd: stat.fit.param}
+# - name: rv_template_fe_h
+#   unit: dex
+#   datatype: float32
+#   description: '[Fe/H] of the template used to compute the radial velocityy'
+#   meta: !!omap
+#   - {ucd: stat.fit.param}
+# - name: rv_atm_param_origin
+#   datatype: int16
+#   description: Origin of the atmospheric parameters associated to the template
+#   meta: !!omap
+#   - {ucd: meta.code.class}
+# - name: vbroad
+#   unit: km / s
+#   datatype: float32
+#   description: Spectral line broadening parameter
+#   meta: !!omap
+#   - {ucd: spect.dopplerVeloc.opt;em.opt.I}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Value3.C3'}
+# - name: vbroad_error
+#   unit: km / s
+#   datatype: float32
+#   description: Uncertainty on the spectral line broadening
+#   meta: !!omap
+#   - {ucd: stat.error;spect.dopplerVeloc.opt;em.opt.I}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Error3.C3'}
+# - name: vbroad_nb_transits
+#   datatype: int16
+#   description: Number of transits used to compute vbroad
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: grvs_mag
+#   unit: mag
+#   datatype: float32
+#   description: Integrated Grvs magnitude
+#   meta: !!omap
+#   - {ucd: phot.mag;em.opt}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Value3.C3'}
+# - name: grvs_mag_error
+#   unit: mag
+#   datatype: float32
+#   description: Grvs magnitude uncertainty
+#   meta: !!omap
+#   - {ucd: stat.error;phot.mag;em.opt}
+#   - {utype: 'stc:AstroCoords.Velocity3D.Error3.C3'}
+# - name: grvs_mag_nb_transits
+#   datatype: int16
+#   description: Number of transits used to compute Grvs
+#   meta: !!omap
+#   - {ucd: meta.number}
+# - name: rvs_spec_sig_to_noise
+#   datatype: float32
+#   description: Signal to noise ratio in the mean RVS spectrum
+#   meta: !!omap
+#   - {ucd: stat.snr}
+# - name: phot_variable_flag
+#   datatype: string
+#   description: Photometric variability flag
+#   meta: !!omap
+#   - {ucd: meta.code;src.var}
+#   - {_votable_string_dtype: char}
+#   - {_votable_arraysize: '*'}
+#   subtype: json
+# - name: l
+#   unit: deg
+#   datatype: float64
+#   description: Galactic longitude
+#   meta: !!omap
+#   - {ucd: pos.galactic.lon}
+#   - {utype: 'stc:AstroCoords.Position2D.Value2.C1'}
+# - name: b
+#   unit: deg
+#   datatype: float64
+#   description: Galactic latitude
+#   meta: !!omap
+#   - {ucd: pos.galactic.lat}
+#   - {utype: 'stc:AstroCoords.Position2D.Value2.C2'}
+# - name: ecl_lon
+#   unit: deg
+#   datatype: float64
+#   description: Ecliptic longitude
+#   meta: !!omap
+#   - {ucd: pos.ecliptic.lon}
+#   - {utype: 'stc:AstroCoords.Position2D.Value2.C1'}
+# - name: ecl_lat
+#   unit: deg
+#   datatype: float64
+#   description: Ecliptic latitude
+#   meta: !!omap
+#   - {ucd: pos.ecliptic.lat}
+#   - {utype: 'stc:AstroCoords.Position2D.Value2.C2'}
+# - name: in_qso_candidates
+#   datatype: bool
+#   description: Flag indicating the availability of additional information in the QSO candidates table
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: in_galaxy_candidates
+#   datatype: bool
+#   description: Flag indicating the availability of additional information in the galaxy candidates table
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: non_single_star
+#   datatype: int16
+#   description: Flag indicating the availability of additional information in the various Non-Single Star tables
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_xp_continuous
+#   datatype: bool
+#   description: Flag indicating the availability of mean BP/RP spectrum in continuous representation for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_xp_sampled
+#   datatype: bool
+#   description: Flag indicating the availability of mean BP/RP spectrum in sampled form for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_rvs
+#   datatype: bool
+#   description: Flag indicating the availability of mean RVS spectrum for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_epoch_photometry
+#   datatype: bool
+#   description: Flag indicating the availability of epoch photometry for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_epoch_rv
+#   datatype: bool
+#   description: Flag indicating the availability of epoch radial velocity for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_mcmc_gspphot
+#   datatype: bool
+#   description: Flag indicating the availability of GSP-Phot MCMC samples for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: has_mcmc_msc
+#   datatype: bool
+#   description: Flag indicating the availability of MSC MCMC samples for this source
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: in_andromeda_survey
+#   datatype: bool
+#   description: Flag indicating that the source is present in the Gaia Andromeda Photometric Survey (GAPS)
+#   meta: !!omap
+#   - {ucd: meta.code.status}
+# - name: classprob_dsc_combmod_quasar
+#   datatype: float32
+#   description: 'Probability from DSC-Combmod of being a quasar (data used: BP/RP spectrum, photometry, astrometry)'
+#   meta: !!omap
+#   - {ucd: stat.probability}
+# - name: classprob_dsc_combmod_galaxy
+#   datatype: float32
+#   description: 'Probability from DSC-Combmod of being a galaxy (data used: BP/RP spectrum, photometry, astrometry)'
+#   meta: !!omap
+#   - {ucd: stat.probability}
+# - name: classprob_dsc_combmod_star
+#   datatype: float32
+#   description: 'Probability from DSC-Combmod of being a single star (but not a white dwarf) (data used: BP/RP spectrum, photometry,
+#     astrometry)'
+#   meta: !!omap
+#   - {ucd: stat.probability}
+# - name: teff_gspphot
+#   unit: K
+#   datatype: float32
+#   description: Effective temperature from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.temperature.effective}
+# - name: teff_gspphot_lower
+#   unit: K
+#   datatype: float32
+#   description: Lower confidence level (16%) of effective temperature from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.temperature.effective;stat.min}
+# - name: teff_gspphot_upper
+#   unit: K
+#   datatype: float32
+#   description: Upper confidence level (84%) of effective temperature from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.temperature.effective;stat.max}
+# - name: logg_gspphot
+#   unit: log(cm.s**-2)
+#   datatype: float32
+#   description: Surface gravity from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.gravity}
+# - name: logg_gspphot_lower
+#   unit: log(cm.s**-2)
+#   datatype: float32
+#   description: Lower confidence level (16%) of surface gravity from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.gravity;stat.min}
+# - name: logg_gspphot_upper
+#   unit: log(cm.s**-2)
+#   datatype: float32
+#   description: Upper confidence level (84%) of surface gravity from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.gravity;stat.max}
+# - name: mh_gspphot
+#   unit: dex
+#   datatype: float32
+#   description: Iron abundance from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.abund.Z}
+# - name: mh_gspphot_lower
+#   unit: dex
+#   datatype: float32
+#   description: Lower confidence level (16%) of iron abundance from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.abund.Z;stat.min}
+# - name: mh_gspphot_upper
+#   unit: dex
+#   datatype: float32
+#   description: Upper confidence level (84%) of iron abundance from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.abund.Z;stat.max}
+# - name: distance_gspphot
+#   unit: pc
+#   datatype: float32
+#   description: Distance from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: pos.distance;pos.eq}
+# - name: distance_gspphot_lower
+#   unit: pc
+#   datatype: float32
+#   description: Lower confidence level (16%) of distance from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: pos.distance;pos.eq}
+# - name: distance_gspphot_upper
+#   unit: pc
+#   datatype: float32
+#   description: Upper confidence level (84%) of distance from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: pos.distance;pos.eq}
+# - name: azero_gspphot
+#   unit: mag
+#   datatype: float32
+#   description: Monochromatic extinction $A_0$ at 547.7nm from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.absorption;em.opt}
+# - name: azero_gspphot_lower
+#   unit: mag
+#   datatype: float32
+#   description: Lower confidence level (16%) of monochromatic extinction $A_0$ at 547.7nm from GSP-Phot Aeneas best library using BP/RP
+#     spectra
+#   meta: !!omap
+#   - {ucd: phys.absorption;em.opt}
+# - name: azero_gspphot_upper
+#   unit: mag
+#   datatype: float32
+#   description: Upper confidence level (84%) of monochromatic extinction $A_0$ at 547.7nm from GSP-Phot Aeneas best library using BP/RP
+#     spectra
+#   meta: !!omap
+#   - {ucd: phys.absorption;em.opt}
+# - name: ag_gspphot
+#   unit: mag
+#   datatype: float32
+#   description: Extinction in G band from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.absorption;em.opt}
+# - name: ag_gspphot_lower
+#   unit: mag
+#   datatype: float32
+#   description: Lower confidence level (16%) of extinction in G band from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.absorption;em.opt}
+# - name: ag_gspphot_upper
+#   unit: mag
+#   datatype: float32
+#   description: Upper confidence level (84%) of extinction in G band from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phys.absorption;em.opt}
+# - name: ebpminrp_gspphot
+#   unit: mag
+#   datatype: float32
+#   description: Reddening $E(G_{\rm BP} - G_{\rm RP})$ from GSP-Phot Aeneas best library using BP/RP spectra
+#   meta: !!omap
+#   - {ucd: phot.color.excess}
+# - name: ebpminrp_gspphot_lower
+#   unit: mag
+#   datatype: float32
+#   description: Lower confidence level (16%) of reddening  $E(G_{\rm BP} - G_{\rm RP})$ from GSP-Phot Aeneas best library using BP/RP
+#     spectra
+#   meta: !!omap
+#   - {ucd: phot.color.excess;stat.min}
+# - name: ebpminrp_gspphot_upper
+#   unit: mag
+#   datatype: float32
+#   description: Upper confidence level (84%) of reddening  $E(G_{\rm BP} - G_{\rm RP})$ from GSP-Phot Aeneas best library using BP/RP
+#     spectra
+#   meta: !!omap
+#   - {ucd: phot.color.excess;stat.max}
+# - name: libname_gspphot
+#   datatype: string
+#   description: Name of library that achieves the highest mean log-posterior in MCMC samples and was used to derive GSP-Phot parameters
+#     in this table
+#   meta: !!omap
+#   - {ucd: meta.note}
+#   - {_votable_string_dtype: char}
+#   - {_votable_arraysize: '*'}
+#   subtype: json
+# - {name: dist, datatype: float64}
+# schema: astropy-2.0
+solution_id designation source_id random_index ref_epoch ra ra_error dec dec_error parallax parallax_error parallax_over_error pm pmra pmra_error pmdec pmdec_error ra_dec_corr ra_parallax_corr ra_pmra_corr ra_pmdec_corr dec_parallax_corr dec_pmra_corr dec_pmdec_corr parallax_pmra_corr parallax_pmdec_corr pmra_pmdec_corr astrometric_n_obs_al astrometric_n_obs_ac astrometric_n_good_obs_al astrometric_n_bad_obs_al astrometric_gof_al astrometric_chi2_al astrometric_excess_noise astrometric_excess_noise_sig astrometric_params_solved astrometric_primary_flag nu_eff_used_in_astrometry pseudocolour pseudocolour_error ra_pseudocolour_corr dec_pseudocolour_corr parallax_pseudocolour_corr pmra_pseudocolour_corr pmdec_pseudocolour_corr astrometric_matched_transits visibility_periods_used astrometric_sigma5d_max matched_transits new_matched_transits matched_transits_removed ipd_gof_harmonic_amplitude ipd_gof_harmonic_phase ipd_frac_multi_peak ipd_frac_odd_win ruwe scan_direction_strength_k1 scan_direction_strength_k2 scan_direction_strength_k3 scan_direction_strength_k4 scan_direction_mean_k1 scan_direction_mean_k2 scan_direction_mean_k3 scan_direction_mean_k4 duplicated_source phot_g_n_obs phot_g_mean_flux phot_g_mean_flux_error phot_g_mean_flux_over_error phot_g_mean_mag phot_bp_n_obs phot_bp_mean_flux phot_bp_mean_flux_error phot_bp_mean_flux_over_error phot_bp_mean_mag phot_rp_n_obs phot_rp_mean_flux phot_rp_mean_flux_error phot_rp_mean_flux_over_error phot_rp_mean_mag phot_bp_rp_excess_factor phot_bp_n_contaminated_transits phot_bp_n_blended_transits phot_rp_n_contaminated_transits phot_rp_n_blended_transits phot_proc_mode bp_rp bp_g g_rp radial_velocity radial_velocity_error rv_method_used rv_nb_transits rv_nb_deblended_transits rv_visibility_periods_used rv_expected_sig_to_noise rv_renormalised_gof rv_chisq_pvalue rv_time_duration rv_amplitude_robust rv_template_teff rv_template_logg rv_template_fe_h rv_atm_param_origin vbroad vbroad_error vbroad_nb_transits grvs_mag grvs_mag_error grvs_mag_nb_transits rvs_spec_sig_to_noise phot_variable_flag l b ecl_lon ecl_lat in_qso_candidates in_galaxy_candidates non_single_star has_xp_continuous has_xp_sampled has_rvs has_epoch_photometry has_epoch_rv has_mcmc_gspphot has_mcmc_msc in_andromeda_survey classprob_dsc_combmod_quasar classprob_dsc_combmod_galaxy classprob_dsc_combmod_star teff_gspphot teff_gspphot_lower teff_gspphot_upper logg_gspphot logg_gspphot_lower logg_gspphot_upper mh_gspphot mh_gspphot_lower mh_gspphot_upper distance_gspphot distance_gspphot_lower distance_gspphot_upper azero_gspphot azero_gspphot_lower azero_gspphot_upper ag_gspphot ag_gspphot_lower ag_gspphot_upper ebpminrp_gspphot ebpminrp_gspphot_lower ebpminrp_gspphot_upper libname_gspphot dist
+1636148068921376768 """Gaia DR3 4062575141204361856""" 4062575141204361856 167679598 2016.0 269.94415443127855 0.30375054 -28.644931217806107 0.23636524 -1.8858002379510754 0.34677336 -5.4381347 8.63263 -0.23492314668175623 0.3967029 -8.629432820492433 0.25679055 0.0228645 -0.18307033 0.0783706 -0.07935102 -0.26548022 -0.053932972 -0.41116476 -0.19581625 0.21276668 0.075745255 229 0 229 0 84.06988 12752.894 2.4732778 310.01584 95 False "" 1.3495871 0.060985163 -0.012275129 0.029681861 0.15300734 -0.039388083 -0.064433016 26 16 0.5526383 27 11 0 0.11919686 98.818474 39 0 6.981588 0.22736974 0.3171053 0.3103203 0.60427797 -127.533806 -1.7611926 -32.398655 -43.47613 False 228 5551.739263934433 48.35867 114.80339 16.326294 22 1976.3625311865871 38.372066 51.50524 17.098875 23 7638.434892887033 144.6722 52.79822 15.040384 1.7318532 0 22 0 23 0 2.0584908 0.7725811 1.2859097 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8283492318716779 -2.5226437497591796 269.9508001044204 -5.205659919461254 False False 0 True False False False False False True False 1.0206264e-13 1.5836675e-10 0.999996 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 1.915146588212507e-05
+1636148068921376768 """Gaia DR3 4062575141137611008""" 4062575141137611008 1437826430 2016.0 269.94383585093925 3.886639 -28.644874251819925 3.1849527 "" "" "" "" "" "" "" "" 0.9841148 "" "" "" "" "" "" "" "" "" 94 0 86 8 11.732467 339.16006 3.4705405 35.052814 3 False "" "" "" "" "" "" "" "" 10 6 10.081192 11 5 0 1.1792738 128.4229 0 27 "" 0.021718822 0.97056144 0.06107123 0.88484097 -124.360825 -37.10129 55.722244 -37.16301 False 94 819.717031838842 16.74267 48.959755 18.403208 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8282599293606725 -2.522372723248898 269.9505193356596 -5.205603062607751 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0003040791083086175
+1636148068921376768 """Gaia DR3 4062575136877849344""" 4062575136877849344 1361831451 2016.0 269.943980949491 0.20058666 -28.64552142534466 0.1595137 0.23210220475581161 0.22680888 1.0233383 8.291001 -2.3464971646848927 0.27101448 -7.952021965385157 0.16721848 0.06921192 0.080111526 0.080125056 -0.05624633 -0.35647368 -0.20141855 -0.45208994 0.10792696 0.2040903 0.28619406 192 0 191 1 1.32762 232.53545 0.43951765 0.91631055 95 False "" 1.2854218 0.0490669 -0.07526212 -0.14365524 0.19421746 0.0674505 0.02672151 22 15 0.38708165 24 10 0 0.012493715 9.55079 0 0 1.0679654 0.19434136 0.3362544 0.3821861 0.55971026 -98.08353 -2.7074068 -36.0413 -44.087475 False 200 732.3588030223376 1.6867983 434.17093 18.525557 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8277606585077821 -2.522804302147182 269.95064745636705 -5.206250186303262 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0006067452627440318
+1636148068921376768 """Gaia DR3 4062575136877849984""" 4062575136877849984 346820950 2016.0 269.9435287443867 0.23515175 -28.644517407812064 0.18380243 -0.24788195453827497 0.2622818 -0.94509786 5.5306864 0.450165379786724 0.36071095 -5.512335580172723 0.27436924 0.06173648 0.20041645 0.30369544 0.34470788 0.044277236 0.23859856 0.07067081 0.38770315 0.38421613 0.4697772 122 0 121 1 -0.65285826 112.599205 0.0 0.0 95 False "" 1.3325086 0.05226889 0.01588617 -0.007096481 0.19443539 0.12596923 -0.007686938 14 11 0.5627216 14 4 0 0.13694945 4.1818323 10 0 0.9544069 0.081774905 0.17183001 0.17352816 0.8654403 -116.81862 0.34451145 -44.800144 44.944443 False 113 736.0106101904149 3.3653896 218.69997 18.520157 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.828436265610951 -2.521961695047549 269.9502485593251 -5.205246324413394 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0007062268623036237
+1636148068921376768 """Gaia DR3 4062575141204361984""" 4062575141204361984 968327619 2016.0 269.94422030345686 3.4971075 -28.6440523019348 3.1387737 "" "" "" "" "" "" "" "" -0.9967512 "" "" "" "" "" "" "" "" "" 106 0 106 0 0.40846816 106.2264 0.0 0.0 3 False "" "" "" "" "" "" "" "" 12 7 7.0981393 16 6 2 0.37810624 113.89762 0 18 "" 0.49733523 0.9069703 0.40347624 0.67561865 -153.63698 35.466084 -33.48539 37.288754 False 114 710.1184507818032 3.097158 229.28067 18.55904 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8291418496357301 -2.5222579919588735 269.9508578106581 -5.204780981169597 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0008875314950090625
+1636148068921376768 """Gaia DR3 4062575141204360192""" 4062575141204360192 1025062228 2016.0 269.94377772471506 0.19112432 -28.645960529935902 0.15736303 -0.10442364152651744 0.22985786 -0.4542966 6.329969 -3.8643380901380198 0.25928032 -5.013521589931916 0.16530083 0.13352215 0.08100668 -0.18885589 -0.10415977 -0.35265407 -0.075188525 -0.58961 -0.3228633 0.273592 0.19710778 202 0 201 1 1.2108239 229.25508 0.29643172 0.4549705 95 False "" 1.4205672 0.04723203 -0.12245833 0.01685361 0.086584896 -0.00754308 -0.0999849 23 15 0.36955178 23 10 0 0.0564216 3.9890468 2 8 1.0601913 0.1818598 0.35000297 0.3149327 0.56865376 -108.93587 -5.4762974 -36.717007 -41.997063 False 196 791.1312392252258 2.104135 375.9888 18.441746 4 186.0871436717907 76.17516 2.4428847 19.664251 4 1162.4278130204993 242.30116 4.7974505 17.08448 1.7045401 0 4 0 4 0 2.579771 1.2225056 1.3572655 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8272904578444382 -2.522867241260875 269.9504685397708 -5.206689360618214 False False 0 False False False False False False False False 3.086475e-11 2.6078997e-10 0.9999784 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0010792986423803605
+1636148068921376768 """Gaia DR3 4062575136877879296""" 4062575136877879296 398529621 2016.0 269.9445108372601 0.23301741 -28.643886153584543 0.19921477 0.13131717139134907 0.26751524 0.49087733 4.744567 -0.15580778956417018 0.3052732 -4.742007821863281 0.21100408 -0.11056522 0.032681905 0.066310294 -0.04243928 -0.4000092 -0.11691573 -0.2878848 0.021855837 0.10006061 0.066140406 202 0 201 1 38.996964 2534.4841 1.6948756 54.790012 95 False "" 1.4265927 0.0489668 -0.050320335 0.042151805 0.12403695 -0.07778746 -0.03666486 23 16 0.4242991 24 9 0 0.04806252 178.6954 23 0 3.5230293 0.24794559 0.29162556 0.40128368 0.650144 -101.99873 3.434979 -30.900747 -43.77498 False 204 1991.585370116648 6.166531 322.9669 17.43937 13 864.2813007088362 41.29558 20.929148 17.996904 13 2132.82478772916 99.75079 21.381533 16.425508 1.5048846 0 13 0 13 0 1.5713959 0.5575352 1.0138607 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8294128533080687 -2.5223969803054316 269.95111377851197 -5.204614733968416 False False 0 False False False False False False True False 2.1306982e-11 3.0135116e-08 0.9999941 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0010933839949576279
+1636148068921376768 """Gaia DR3 4062575136877897472""" 4062575136877897472 8972290 2016.0 269.942754530788 0.1566955 -28.644928404785375 0.12530422 0.16462945433081944 0.17732103 0.928426 8.109783 -4.597431029482029 0.22754402 -6.680733794058674 0.151571 0.10419003 0.025698088 0.12587897 0.08089751 -0.3155505 -0.009278446 -0.33999854 0.023343636 0.2660771 0.3284729 221 0 221 0 13.287271 787.20276 1.1113497 23.174995 95 False "" 1.2537029 0.034008168 -0.03539872 0.009226062 0.17227602 -0.032265726 -0.054835487 25 16 0.3273342 27 10 0 0.021684127 9.51369 18 0 1.7031225 0.18186186 0.3203444 0.29813597 0.6581582 -105.750046 -11.274518 -34.12075 -42.646183 False 228 2339.996146305021 5.218503 448.4037 17.26433 22 729.2763677887318 40.478706 18.016296 18.181313 21 3131.775709576609 97.919174 31.983273 16.008419 1.650025 0 22 0 21 0 2.1728935 0.91698265 1.2559109 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.82774169472942 -2.521575579293135 269.94956645220856 -5.205657590601159 False False 0 True False False False False False True False 1.0398419e-13 9.630143e-13 0.9999947 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.001246142014456774
+1636148068921376768 """Gaia DR3 4062575141204355456""" 4062575141204355456 1551124272 2016.0 269.9451110525603 0.36617413 -28.64612635709698 0.30977556 1.1344322192058685 0.37902856 2.9929993 4.239243 -0.35558875994749956 0.4999672 -4.224303474204083 0.36112323 0.350942 0.18266372 -0.2509673 -0.25440076 0.07397943 -0.31301194 -0.47898886 -0.27654672 -0.07487662 0.5136046 159 0 159 0 7.481682 396.5353 1.9164842 12.166876 95 False "" 1.1717304 0.084179625 0.24252322 0.25933382 0.34006873 -0.31289375 -0.2911599 18 14 0.782239 19 8 1 0.09601369 70.92788 29 0 1.4544051 0.05560694 0.31478566 0.1141593 0.7548798 -103.37238 -21.014915 -45.92442 -41.443222 False 166 640.1892700297111 4.148788 154.30753 18.671597 3 324.6670291088204 29.557579 10.984222 19.059946 2 869.8035269795965 26.227022 33.164402 17.399343 1.8658085 0 0 0 0 0 1.6606026 0.38834953 1.272253 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8277272875581634 -2.523965532151371 269.9516435783394 -5.20685473470985 False False 0 False False False False False False False False 5.570017e-09 6.0260004e-07 0.99999344 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.001444191887548132
+1636148068921376768 """Gaia DR3 4062575136877789568""" 4062575136877789568 659951546 2016.0 269.94383026866427 23.00478 -28.646414705115756 21.586353 "" "" "" "" "" "" "" "" -0.9549344 "" "" "" "" "" "" "" "" "" 45 0 45 0 2.497452 65.8205 2.463087 2.5899518 3 False "" "" "" "" "" "" "" "" 5 3 81565.055 6 1 0 0.95702547 33.545746 0 0 "" 0.22115426 0.92038125 0.31569868 0.7264502 -175.09387 37.04709 -46.773254 38.6649 False 54 345.0325509530869 5.0702734 68.05009 19.342716 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8269186035949618 -2.5231325595883316 269.95051502185794 -5.207143517703264 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.001506373265328315
+1636148068921376768 """Gaia DR3 4062575141206005248""" 4062575141206005248 1311615307 2016.0 269.94288327372465 0.2778203 -28.643836839406223 0.22480698 -0.8098709713563249 0.29130673 -2.7801313 10.6024475 -6.160759523118454 0.36880976 -8.628843486359049 0.24763331 0.3675878 -0.21910901 -0.09140235 -0.12027976 -0.35435623 -0.07906372 -0.38129735 -0.058111504 0.06359515 0.3276514 161 0 153 8 4.3647246 248.6132 1.0902941 4.8018966 95 False "" 1.3707467 0.067098685 -0.086130515 -0.10682142 0.26880735 -0.047628425 0.051015317 18 13 0.5318815 19 7 0 0.14962402 63.441814 0 0 1.2626165 0.20980556 0.38055396 0.34536794 0.6876879 -102.31564 -19.963142 -24.93441 -40.06879 False 159 741.1482704716525 3.561871 208.07835 18.512604 2 355.34487780600824 134.41267 2.6436858 18.961918 2 1419.4243873473333 30.948544 45.864014 16.867615 2.3946211 0 2 0 2 0 2.0943031 0.44931412 1.644989 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8287465271387824 -2.5211322433720773 269.9496794695747 -5.2045659802816875 False False 0 False False False False False False False False 1.7083192e-10 1.1104367e-07 0.99999744 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0015806757090631501
+1636148068921376768 """Gaia DR3 4062575136877793280""" 4062575136877793280 1377672280 2016.0 269.94257057358624 3.484681 -28.645913050450346 3.1922522 "" "" "" "" "" "" "" "" -0.90592676 "" "" "" "" "" "" "" "" "" 72 0 72 0 6.395998 170.41496 3.159911 7.360113 3 False "" "" "" "" "" "" "" "" 8 6 8.658051 8 6 0 0.17377205 114.19131 37 0 "" 0.28168672 0.4498375 0.41119286 0.45128238 -52.473183 -13.177328 -38.96466 -37.97195 False 72 329.4758252452067 4.8533645 67.88607 19.392809 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8268057333131942 -2.5219238069848307 269.9494047371319 -5.206642300700775 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0017117481194064133
+1636148068921376768 """Gaia DR3 4062575136877648384""" 4062575136877648384 1307599318 2016.0 269.9454914949803 0.0769132 -28.643665642156492 0.062806964 0.3594882050471008 0.086047456 4.17779 11.632307 -4.09383793202237 0.10234855 -10.888115963098457 0.070868336 0.04155042 -0.061528843 -0.02524302 0.018497804 -0.29827917 -0.0048240907 -0.3920538 -0.07426955 0.17832826 0.19091474 219 0 219 0 1.2507602 287.60568 0.29537576 2.5336688 95 False "" 1.3004342 0.017556723 -0.041493274 0.0077639264 0.1401448 -0.03896617 -0.07608652 25 16 0.14376864 26 10 0 0.018646192 49.83257 1 0 1.0596117 0.20444438 0.29833478 0.29254508 0.65479463 -119.91949 -4.0370603 -30.928034 -42.744164 False 226 3274.607180895214 10.227181 320.18668 16.89947 17 1120.141510866685 39.66029 28.243402 17.71536 17 4478.56791831972 86.06847 52.034946 15.620048 1.7097347 0 17 0 17 0 2.095313 0.81589127 1.2794218 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8300318134955276 -2.523034914651167 269.95197789832747 -5.20439389266933 False False 0 False False False False False False True False 1.0407059e-13 5.611696e-09 0.99999964 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0017196841983923127
+1636148068921376768 """Gaia DR3 4062575343036222720""" 4062575343036222720 440812430 2016.0 269.9429428722562 0.50893456 -28.64347304781933 0.34308907 0.24368565590936653 0.49427933 0.49301204 4.8203607 0.28568040329609234 0.66689944 -4.811887786270618 0.38408718 0.32966214 -0.3473056 0.18208718 0.14729999 -0.121854424 0.23941319 -0.28359124 0.042729214 -0.0053694835 0.17312413 111 0 110 1 1.956966 147.42097 1.3420581 3.0358403 95 False "" 1.2497932 0.10012155 -0.1238818 -0.1647003 0.24768066 0.12616065 0.0870687 13 10 0.9396126 13 5 0 0.040886384 167.80695 8 0 1.1353698 0.15255514 0.43945792 0.25194797 0.59738946 -172.5812 -15.2183075 -13.898163 -37.84732 False 110 457.43123999443094 2.0707414 220.90216 19.036552 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8290886861499052 -2.5209972106658034 269.9497318454978 -5.204202167913611 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0018212469450246994
+1636148068921376768 """Gaia DR3 4062575136831245952""" 4062575136831245952 81494688 2016.0 269.9435083479079 0.059564505 -28.64668974546967 0.04942987 0.09712209098720426 0.06699839 1.4496182 3.3779428 -2.9760923791834664 0.07899154 -1.5979272277578627 0.052468117 0.079127885 -0.042120054 -0.03274173 -0.029055119 -0.29960275 -0.0144828325 -0.43861443 -0.08628555 0.18801555 0.10593872 229 0 229 0 5.0984726 521.91284 0.36420843 10.576627 95 False "" 1.3202771 0.013636324 -0.044627994 0.013594277 0.186214 -0.0033769268 -0.051561397 26 16 0.109753154 27 11 0 0.01945257 3.365191 1 0 1.2492774 0.20334399 0.31455368 0.2980798 0.62247574 -116.51848 -7.834125 -34.11082 -42.74042 False 236 8358.552574085048 5.2217207 1600.7275 15.882039 25 2472.884520053882 40.17149 61.558197 16.855532 26 9419.159554092046 74.69724 126.097824 14.812865 1.4227396 0 12 0 12 0 2.0426664 0.9734926 1.0691738 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8265392822331366 -2.523023672366295 269.95023144385044 -5.207418668948855 False False 0 True False False False False False True False 1.0203345e-13 5.118605e-13 0.9999989 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0018458268527625536
+1636148068921376768 """Gaia DR3 4062575141204351744""" 4062575141204351744 1794280835 2016.0 269.94494828254165 0.6100592 -28.646801016574234 0.48397264 "" "" "" "" "" "" "" "" 0.084420435 "" "" "" "" "" "" "" "" "" 202 0 201 1 130.48634 30735.723 4.8788414 976.7789 3 False "" "" "" "" "" "" "" "" 23 15 1.2902179 25 9 0 0.21865772 73.98686 8 0 "" 0.19465873 0.3008184 0.33981586 0.64942306 -104.01091 -5.1711683 -31.978413 -43.41064 False 162 3816.794620530003 15.826229 241.16891 16.73312 22 1668.582818830639 51.431374 32.442898 17.282673 22 6928.546403644719 227.50157 30.454939 15.14629 2.2524474 0 22 0 22 0 2.136383 0.5495529 1.5868301 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8270699780288573 -2.5241761325801155 269.9515003998485 -5.2075294488628785 False False 0 True False False False False False False False 0.0 7.275239e-06 0.99951404 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0019820822412729418
+1636148068921376768 """Gaia DR3 4062575141204369792""" 4062575141204369792 1467336973 2016.0 269.9419380528542 3.9763258 -28.64523495222021 3.329701 "" "" "" "" "" "" "" "" -0.88401234 "" "" "" "" "" "" "" "" "" 44 0 43 1 1.9764209 57.08646 1.700088 1.3213545 3 False "" "" "" "" "" "" "" "" 5 4 1391.2253 6 2 0 0.4728561 1.0407678 10 0 "" 0.5548544 0.49134487 0.5441205 0.39425522 -152.79901 12.255504 -21.621204 42.235237 False 52 330.30281238742975 11.439745 28.873268 19.390087 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.827119488815815 -2.521105453260167 269.94884706212105 -5.205964425928284 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.001984842146278727
+1636148068921376768 """Gaia DR3 4062575141274381440""" 4062575141274381440 672086956 2016.0 269.94529620146153 0.95579225 -28.643193536774536 1.1924748 "" "" "" "" "" "" "" "" 0.16018717 "" "" "" "" "" "" "" "" "" 57 0 57 0 10.79105 255.9991 3.6516376 18.60409 3 False "" "" "" "" "" "" "" "" 7 7 2.1625628 8 8 0 0.30589873 69.020935 26 0 "" 0.46174246 0.33973494 0.53246915 0.6901059 -107.0988 -18.21361 -35.486332 -43.01786 True 66 538.7862302179356 13.601473 39.612343 18.858826 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8303570542741798 -2.52265192299518 269.9518056150151 -5.203921852548091 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0020038957741244975
+1636148068921376768 """Gaia DR3 4062575136877852032""" 4062575136877852032 1084341953 2016.0 269.9418821916823 0.27800512 -28.6448202328994 0.24793445 0.0501877278700146 0.36078864 0.13910562 8.7059355 -4.801200441226416 0.3266319 -7.262353644547203 0.2290019 0.36364704 -0.1039042 -0.061372407 -0.17426406 -0.5625946 0.032932974 -0.59014446 -0.27525496 0.4150476 0.18658875 172 0 172 0 3.56366 253.01888 0.81071424 2.0849283 95 False "" 1.3697584 0.06159792 -0.12785542 -0.077479176 0.14681998 -0.036420166 -0.09345684 20 14 0.46333155 26 10 0 0.116655506 177.92693 7 46 1.1996901 0.29488137 0.40420508 0.40349266 0.6364439 -110.03462 -19.154879 -34.978806 -42.168392 False 181 642.4514005809874 3.5988557 178.51546 18.667767 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 1 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8274555996205564 -2.5208571720261905 269.94879766635324 -5.205549726489026 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0020151679920766266
+1636148068921376768 """Gaia DR3 4062575141204359552""" 4062575141204359552 108370032 2016.0 269.9428260208545 0.117651425 -28.646828579121458 0.09620712 0.08226807873324114 0.13297087 0.6186925 5.220948 -3.9024528416319 0.16003533 -3.4683081765480708 0.10771549 0.10924823 -0.055682816 0.00632036 -0.024739023 -0.31411466 -0.03871132 -0.39835885 -0.06750054 0.20569244 0.22157998 228 0 227 1 2.9706626 310.81253 0.4574145 2.583511 95 False "" 1.3609928 0.02760335 -0.034630083 0.009865144 0.1658992 -0.002888999 -0.004083626 26 17 0.22559753 27 10 0 0.016168788 11.202944 0 0 1.1429998 0.21156465 0.30193406 0.3099034 0.65891683 -114.29134 -7.5184426 -32.02877 -42.777924 False 236 1544.8919151595887 2.3592262 654.8299 17.715122 6 482.802948327102 56.509354 8.543771 18.629118 6 1796.019895887019 127.6234 14.07281 16.612118 1.4750694 0 0 0 0 0 2.0170002 0.91399574 1.1030045 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8261213069327373 -2.522572588028825 269.94963021255455 -5.207557739770795 False False 0 False False False False False False True False 2.1405712e-11 5.1423427e-13 0.99999243 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0022296018403005794
+1636148068921376768 """Gaia DR3 4062575136877896576""" 4062575136877896576 737420296 2016.0 269.9451817517735 0.7892678 -28.647004370920712 0.64597785 "" "" "" "" "" "" "" "" 0.9773943 "" "" "" "" "" "" "" "" "" 131 0 130 1 10.3467865 368.9729 0.809287 14.402564 3 False "" "" "" "" "" "" "" "" 15 9 1.3532394 25 9 0 0.12417563 179.86713 13 48 "" 0.12977794 0.81963676 0.25232744 0.5709844 -74.81762 -30.236843 -37.86908 -35.83618 False 135 3301.15784735154 11.274697 292.7935 16.890701 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.826994956032823 -2.5244549079497807 269.95170621769523 -5.207732724749985 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0022466905866264314
+1636148068921376768 """Gaia DR3 4062575141137611392""" 4062575141137611392 1370931842 2016.0 269.9452673127222 19.984331 -28.642906155883296 12.863929 "" "" "" "" "" "" "" "" 0.92578846 "" "" "" "" "" "" "" "" "" 53 0 47 6 30.542986 1397.5042 22.580612 305.8942 3 False "" "" "" "" "" "" "" "" 6 5 26.576632 6 2 0 1.1995313 168.81168 40 0 "" 0.5364766 0.7530996 0.34827948 0.8208595 158.7865 -29.8059 21.401688 -34.869762 False 53 325.85880098618026 15.767204 20.666872 19.404793 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8305942466315694 -2.522487364974694 269.95178004661915 -5.203634481346208 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0022476854899057606
+1636148068921376768 """Gaia DR3 4062575136877787392""" 4062575136877787392 861748428 2016.0 269.94462882367594 0.6387523 -28.64721644272379 0.55532193 2.2444900388089772 0.5840917 3.8427014 10.419783 -7.720748337796468 0.72011817 -6.997278835323656 0.54410726 -0.6518594 0.37229124 -0.54035014 0.55872107 -0.52949 0.59642774 -0.7512859 -0.39951417 0.5248051 -0.5927297 80 0 80 0 3.6514544 146.49774 1.5061023 4.558562 95 False "" 1.2214963 0.115541965 -0.3603769 0.18880486 -0.16781908 0.24107417 -0.069902025 9 9 1.2996958 14 7 0 0.051053658 55.29273 12 42 1.3097644 0.20464584 0.4549072 0.27418613 0.58348304 -126.74469 22.559744 -35.09742 -44.585953 False 92 614.7983933567878 4.7226195 130.18164 18.715534 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 1 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8265697128457894 -2.5241387515505784 269.95121904444267 -5.2079449828584625 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0023121738813156978
+1636148068921376768 """Gaia DR3 4062575343013101824""" 4062575343013101824 470623134 2016.0 269.94215866088444 0.063263535 -28.643286430157566 0.051509753 0.04120404912374345 0.069298506 0.59458786 9.500907 -7.75547014060573 0.08394067 -5.488161944625956 0.05523426 0.13436952 -0.024131639 -0.10884247 -0.111194044 -0.23481415 -0.1262198 -0.50251514 -0.1207581 0.13479526 0.22956035 225 0 216 9 -3.3748217 160.37035 0.0 0.0 95 False "" 1.3789531 0.015283369 0.0549891 0.06786262 0.17393585 -0.115363404 -0.13392378 25 16 0.11917236 27 11 0 0.0471319 53.24788 0 0 0.8384343 0.19240315 0.32774368 0.28187963 0.5935821 -126.72554 -5.520942 -34.345325 -42.98484 False 226 3980.434255688608 3.1976023 1244.8185 16.68754 23 1195.8187502714854 56.07729 21.324474 17.644379 23 4183.916684144165 93.91733 44.54893 15.693938 1.3515449 0 17 0 16 0 1.9504404 0.9568386 0.9936018 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8289091685763794 -2.520307039693813 269.9490406819693 -5.204015825828277 False False 0 True False False False False True True False 1.0204965e-13 5.114415e-13 0.9999973 4852.473 4814.2827 4894.9824 4.1191 4.1079 4.1391 -0.0481 -0.0991 0.0044 1412.8116 1370.1176 1454.4946 2.0076 1.9697 2.0541 1.4931 1.4626 1.5294 0.8018 0.7848 0.8213 """MARCS""" 0.0024207978502477612
+1636148068921376768 """Gaia DR3 4062575342998381184""" 4062575342998381184 62401118 2016.0 269.9414360010341 0.100154646 -28.64459635106363 0.08469377 -0.23502920337858396 0.113865964 -2.0640864 8.579651 -0.8737857612590045 0.13382874 -8.535040112321967 0.09273062 0.0925021 0.021383949 -0.07200819 -0.07743758 -0.36608338 -0.10205199 -0.41820472 -0.09328599 0.2042774 0.24262117 209 0 209 0 10.382464 591.97327 0.6106959 12.303548 95 False "" 1.3057071 0.024438476 -0.1435037 -0.09306239 0.15538819 0.07176217 0.038342353 24 17 0.1904902 25 10 0 0.04228558 1.3074347 2 0 1.5553672 0.2248969 0.30618468 0.35861087 0.6474338 -93.13704 -7.850905 -34.23329 -42.562096 False 217 3566.600229911574 5.471434 651.8584 16.80673 21 912.5090378045029 41.8126 21.823782 17.93795 20 4346.810744084806 114.720314 37.890507 15.652469 1.474603 0 14 0 13 0 2.2854815 1.1312199 1.1542616 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8274557605182693 -2.5204061080200657 269.94840437231875 -5.205326003889679 False False 0 True False False False False True True False 1.0220923e-13 7.648948e-13 0.99999714 4613.4243 4577.3843 4658.727 4.1433 4.1121 4.1706 0.4611 0.3175 0.5423 1091.014 1057.9847 1128.6316 2.4162 2.3795 2.4709 1.7352 1.7073 1.7762 0.9232 0.909 0.9436 """MARCS""" 0.0024275454402146305
+1636148068921376768 """Gaia DR3 4062575136877786752""" 4062575136877786752 1699118501 2016.0 269.944907782219 0.39765996 -28.642572698190225 0.344776 0.7480143410949899 0.34108475 2.1930454 8.4535475 -7.768354942704691 0.51029515 -3.3339358080308354 0.3809325 0.6146969 -0.07302447 -0.44905597 -0.5299999 0.0016320661 -0.5716258 -0.77367693 -0.21054849 -0.030148389 0.6830761 121 0 120 1 1.1134408 146.80698 0.63192207 1.0963991 95 False "" 1.2382251 0.076509215 0.05504164 0.12177228 0.20633583 -0.16142248 -0.22281277 14 11 0.8838889 14 7 0 0.053128455 3.937832 1 0 1.0716448 0.034859244 0.4246466 0.11718056 0.6445382 -98.44002 -17.139854 -22.517298 -37.13185 False 120 575.6720768042417 2.4347956 236.43549 18.786928 6 147.92790155285954 34.85659 4.2439003 19.913418 6 871.3400809645346 75.92166 11.476831 17.397427 1.7705705 0 6 0 6 1 2.5159912 1.1264896 1.3895016 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8307274152447024 -2.522047983939394 269.9514630795854 -5.203301144432394 False False 0 False False False False False False False False 1.2505157e-09 7.6535833e-10 0.99999154 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.002452192207962603
+1636148068921376768 """Gaia DR3 4062575141207471872""" 4062575141207471872 1795003948 2016.0 269.94224311188395 5.323642 -28.64672411073431 4.525218 "" "" "" "" "" "" "" "" -0.15825373 "" "" "" "" "" "" "" "" "" 98 0 87 11 39.24596 2304.5488 29.709112 183.2212 3 False "" "" "" "" "" "" "" "" 12 8 16.651155 13 4 0 0.8451971 5.944511 25 15 "" 0.05034044 0.2607858 0.17628554 0.7759895 119.24879 19.78709 -55.152523 43.661663 False 106 221.28775447995275 10.253752 21.58115 19.824974 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 2 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8259581150026678 -2.5220765806291396 269.949116494214 -5.207453476270747 False False 0 False False False False False False False False "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0024616300604798046
+1636148068921376768 """Gaia DR3 4062575141204359936""" 4062575141204359936 1494302405 2016.0 269.9465539139417 0.23389666 -28.643558486262883 0.19797492 0.3904753284556539 0.26213714 1.4895841 4.160177 -1.282357350286933 0.28835633 -3.957604615781056 0.2030152 -0.07395931 -0.060894277 0.013448091 0.046763234 -0.2936938 -0.0044156653 -0.38111714 -0.08778918 0.17409319 0.1573326 185 0 178 7 28.275707 1933.6812 1.7792674 91.96278 95 False "" 1.2760876 0.048796922 0.008999394 -0.019897144 0.1976873 -0.04948561 -0.051363304 21 14 0.40352118 22 10 0 0.21846 73.62295 29 0 2.8604286 0.24705587 0.2735086 0.25193626 0.66587317 -134.42795 6.356735 -33.119606 -44.128784 False 184 3922.8027119956473 58.618225 66.92121 16.703375 10 1552.8655379730499 123.04545 12.62026 17.360708 11 7392.789346634131 410.47342 18.010397 15.075874 2.2804244 0 7 0 8 0 2.284834 0.6573334 1.6275005 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8305878702447425 -2.5237913863140338 269.95291411585913 -5.2042863860316055 False False 0 False False False False False False True False 1.0206791e-13 2.37717e-10 0.9999955 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.002503301441323543
+1636148068921376768 """Gaia DR3 4062575136839951104""" 4062575136839951104 618623195 2016.0 269.94159704102077 0.033821575 -28.646066444479985 0.02788015 0.18225674256755167 0.03780348 4.821163 4.737099 -4.619464801061754 0.045846913 -1.0491200304516484 0.0299835 0.055552736 -0.041535392 -0.04334859 -0.037016425 -0.31465328 -0.033453673 -0.45151526 -0.09681025 0.18972124 0.11922131 236 0 236 0 0.078829 236.15489 0.0 0.0 31 False 1.269852 "" "" "" "" "" "" "" 27 17 0.06378911 28 11 0 0.010377679 97.625656 0 0 1.0022253 0.2226061 0.31336033 0.32671267 0.6168253 -118.54401 -5.228104 -33.59007 -43.408176 False 244 14740.12319199976 9.964724 1479.2305 15.266114 23 2708.471918363836 47.28979 57.273926 16.756731 21 19081.463510461323 83.83008 227.62073 14.046367 1.4782736 0 0 0 1 0 2.7103643 1.4906168 1.2197475 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8262482082871505 -2.521258039387064 269.94854688875216 -5.206796039578492 False False 0 True False False False False True True False 1.0207138e-13 5.0984146e-13 0.9999951 4868.6836 4847.3506 4892.9243 2.7946 2.7564 2.8417 0.197 0.159 0.2276 2032.3842 1929.4722 2132.0674 4.2704 4.2515 4.2896 2.9646 2.9493 2.9806 1.6003 1.5908 1.6104 """PHOENIX""" 0.002527357515077771
+1636148068921376768 """Gaia DR3 4062575136877878144""" 4062575136877878144 550506205 2016.0 269.94705000909977 0.112632744 -28.64580691203469 0.09530855 0.23143776516591624 0.124182895 1.8636848 6.5458045 -4.847665262503894 0.15649614 -4.398601477263152 0.11699753 -0.03576744 -0.008811108 0.111950904 -0.11218501 -0.33656076 -0.14069282 -0.09811122 0.013938615 0.08397966 0.07832665 183 0 182 1 4.01209 275.49414 0.52467453 4.256028 95 False "" 1.4105419 0.02622277 -0.095006466 0.0430947 0.1156818 -0.08856146 0.03453176 21 15 0.21807876 22 7 0 0.013815581 9.266932 7 0 1.2192708 0.22939329 0.21376896 0.3693586 0.78579235 -97.11898 4.3470707 -29.536604 -44.49606 False 188 2190.229930148826 6.617333 330.9838 17.336143 10 1036.208127728839 82.47057 12.56458 17.799925 10 3495.5976151329005 92.3076 37.86901 15.8890915 2.0691004 0 10 0 10 0 1.9108334 0.46378136 1.447052 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.828849765652185 -2.5252846464783882 269.9533521336634 -5.206534650232372 False False 0 False False False False False False True False 1.03575765e-13 5.6353593e-09 0.99999833 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0026687346617141577
+1636148068921376768 """Gaia DR3 4062575141137608832""" 4062575141137608832 1164813969 2016.0 269.9461274535103 0.14642537 -28.64286524269449 0.12306092 0.33568703062169064 0.15859869 2.1165812 5.6962924 -4.293513051675839 0.20537978 -3.743459740648359 0.141968 0.23378493 0.03362052 -0.18113463 -0.1781844 -0.14431745 -0.2058166 -0.49651316 -0.22022402 0.006615609 0.38327715 211 0 205 6 24.837885 1525.2717 1.050719 42.075546 95 False "" 1.3088487 0.034755245 0.08125884 0.15430371 0.25794932 -0.22215854 -0.22678225 24 15 0.30476305 25 10 0 0.020220803 6.444826 9 0 2.473327 0.15604995 0.31675246 0.24553071 0.6516961 -114.00442 -10.414808 -33.35736 -41.935383 False 207 4595.44729286038 11.838411 388.1811 16.531548 8 1270.474585925567 123.31046 10.303056 17.578627 8 8295.733107658018 123.034256 67.42621 14.950759 2.0816705 1 7 1 7 0 2.6278677 1.0470791 1.5807886 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.831004594665706 -2.5231225494362324 269.95253803556557 -5.203593282476014 False False 0 False False False False False False True False 2.5122479e-11 8.36705e-09 0.9999872 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0026903533665683845
+1636148068921376768 """Gaia DR3 4062575141204355200""" 4062575141204355200 957068406 2016.0 269.9472072301002 1.606405 -28.644409469884362 1.0937997 "" "" "" "" "" "" "" "" 0.81507325 "" "" "" "" "" "" "" "" "" 72 0 71 1 7.7486897 199.65532 2.9691782 8.304502 3 False "" "" "" "" "" "" "" "" 8 7 3.7691169 8 2 0 0.08288475 104.922676 6 12 "" 0.26683167 0.49017882 0.45529035 0.7818655 -86.75649 -30.906874 -22.848522 -41.66262 False 71 410.3179788176897 4.902585 83.69421 19.154566 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 0 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8301328831403405 -2.524711333783439 269.95349016616285 -5.205137157335651 False False 0 False False False False False False False False 0.0003904925 0.00010968255 0.99871296 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.0027137782747975346
+1636148068921376768 """Gaia DR3 4062575136877895936""" 4062575136877895936 1719692802 2016.0 269.9464686816806 0.57789624 -28.643079500897954 0.47654113 -0.15218737910236396 0.1463101 -1.04017 7.86369 -1.6340334059598343 0.46402922 -7.692045044287659 0.4039849 0.97639203 -0.2758517 -0.84351534 -0.9050839 -0.31511882 -0.8699715 -0.9371975 0.21218118 0.2898047 0.9494082 121 9 121 0 1.7642957 175.35533 0.41271624 3.574751 95 False "" 1.2848383 0.0314155 0.08204675 0.09666566 0.32081354 -0.17853071 -0.15404643 14 9 1.0942205 24 9 0 0.05309729 166.95724 0 45 1.115554 "" "" "" "" "" "" "" "" False 117 2852.9385842340494 42.97346 66.38838 17.049135 0 "" "" "" "" 0 "" "" "" "" "" "" "" "" "" 0 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """NOT_AVAILABLE""" 1.8309670504772402 -2.5234888580266572 269.95283882535654 -5.203807428584192 False False 0 False False False False False False True False 1.195535e-09 9.08464e-06 0.9999854 "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" "" """""" 0.002740722912799332

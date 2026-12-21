@@ -163,8 +163,17 @@ class MotionModel(ABC):
 
     fixed_meta_data = []
 
+    # Fewest distinct epochs a star needs before this model is chosen for it.
+    # None means n_params, the fewest that can determine the fit. A model can
+    # ask for more when the minimal fit is too poorly constrained to be useful
+    # (see Parallax). Only model selection uses it; the fit itself still runs
+    # whenever it has n_params epochs. To change it, set the class attribute
+    # before fitting, e.g. motion_model.Parallax.min_epochs = 3. Like demote,
+    # the setting applies to every later fit in the session.
+    min_epochs = None
+
     # What to do with a star that requests this model but has fewer than
-    # n_params epochs. One of DEMOTE_OPTIONS:
+    # required_epochs() epochs. One of DEMOTE_OPTIONS:
     #   'always'          -- demote to the most complex model the epochs support.
     #   'never'           -- keep this model; the fit is skipped.
     #   'on-missing-init' -- keep this model only if the star already has finite
@@ -197,6 +206,33 @@ class MotionModel(ABC):
         return None
 
     @classmethod
+    def required_epochs(cls, min_epochs=None):
+        """
+        Fewest distinct epochs a star needs before this model is chosen.
+
+        Parameters
+        ----------
+        min_epochs : dict or None, optional
+            Per-run minimum epochs, from model name to count. An entry for
+            this model overrides the class attribute ``min_epochs``; models
+            the dict leaves out use the attribute. By default None.
+
+        Returns
+        -------
+        int
+            The per-run value if there is one, else ``min_epochs`` if it is
+            set, otherwise ``n_params``. Never less than ``n_params``.
+        """
+        # A per-run value wins over the class attribute.
+        value = cls.min_epochs
+        if (min_epochs is not None) and (cls.name in min_epochs):
+            value = min_epochs[cls.name]
+
+        if value is None:
+            return cls.n_params
+        return max(int(value), cls.n_params)
+
+    @classmethod
     def keep_model_mask(cls, tab, rows):
         """
         Decide which under-detected stars keep this model instead of being demoted.
@@ -206,8 +242,8 @@ class MotionModel(ABC):
         tab : StarTable or astropy Table
             Table holding the stars and any initial fit-parameter columns.
         rows : array of bool, shape = [len(tab)]
-            Stars that requested this model but have fewer than ``n_params``
-            epochs.
+            Stars that requested this model but have fewer than
+            ``required_epochs()`` epochs.
 
         Returns
         -------
@@ -1354,7 +1390,11 @@ class Parallax(MotionModel):
     """
     Motion model for linear proper motion + parallax
 
-    Requires RA and Dec J2000 (degrees) for parallax calculation.
+    Requires RA and Dec (ICRS, degrees) for parallax calculation; one
+    direction (normally the field center) is used for every star.
+    The parallax reference point is the Solar System barycenter (see
+    parallax.parallax_in_direction), so x0, y0 are barycentric positions
+    at t0, as in Gaia.
     Optional PA is counterclockwise offset of the image y-axis from North.
     Optional obs parameter describes observer location, default is 'earth'.
     """
@@ -1368,6 +1408,10 @@ class Parallax(MotionModel):
     n_fit_params = len(fit_param_names)
     # Number of required observations in each direction
     n_params = int((n_fit_params + 1) / 2)
+    # Three epochs determine the five parameters, but epochs that close in
+    # time (e.g. one observing season) cannot separate the parallax from the
+    # proper motion, and the fit then extrapolates badly to other epochs.
+    min_epochs = 4
 
     def __init__(self):
         """

@@ -102,6 +102,44 @@ def _write_fit_diagnostics(table, index, diagnostics):
     return None
 
 
+def _allowed_model_rank(motion_models, n_fit, baseline, cap, min_epochs=None,
+                        min_baseline=None):
+    """
+    Most complex model each star may have, by epochs, baseline and a cap.
+
+    Parameters
+    ----------
+    motion_models : list of MotionModel classes
+        Candidates, sorted from simplest to most complex (by required
+        epochs); a model's index is its rank.
+    n_fit : numpy array of int, shape = [N_stars]
+        Distinct valid epochs per star.
+    baseline : numpy array of float, shape = [N_stars]
+        Time span of each star's valid epochs.
+    cap : numpy array of int, shape = [N_stars]
+        Highest rank allowed per star.
+    min_epochs : dict or None, optional
+        Per-run minimum epochs (see MotionModel.required_epochs).
+    min_baseline : dict or None, optional
+        Per-run minimum baseline, from model name to span.
+
+    Returns
+    -------
+    rank : numpy array of int, shape = [N_stars]
+        The highest allowed rank, or -1 where no model is allowed.
+    """
+    rank = np.full(len(n_fit), -1, dtype=int)
+
+    # Later (more complex) models overwrite earlier ones where allowed.
+    for k, mm in enumerate(motion_models):
+        ok = (n_fit >= mm.required_epochs(min_epochs)) & (k <= cap)
+        if (min_baseline is not None) and (mm.name in min_baseline):
+            ok &= baseline >= min_baseline[mm.name]
+        rank[ok] = k
+
+    return rank
+
+
 class StarTable(Table):
     """
     A catalog of stars matched across several starlists.
@@ -958,7 +996,12 @@ class StarTable(Table):
             processes=1,
             chunksize=None,
             mp_star_threshold=100_000,
-            verbose=True
+            verbose=True,
+            demote_held=None,
+            min_epochs=None,
+            min_baseline=None,
+            model_selection='count',
+            selected_ceiling=False
     ):
         """Fit velocity for star table
 
@@ -970,14 +1013,14 @@ class StarTable(Table):
             The behavior is as follows:
             1. If 'motion_model_input' column is NOT in table:
 
-                - Use the most complex model that has enough parameters to fit the data (n_fit >= n_params).
+                - Use the most complex model that has enough epochs for it (n_fit >= its required epochs, MotionModel.required_epochs()).
                 - If multiple models are supplied, prioritize the model with the most parameters to fit.
-                - If multiple models have the same number of parameters, raise AssertionError: not sure which to use.
+                - If multiple models require the same number of epochs, raise AssertionError: not sure which to use.
 
             2. If 'motion_model_input' column IS in table:
 
                 - Use the model specified in the 'motion_model_input' column.
-                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough parameters to fit the data (n_fit >= n_params) among the provided motion_models and 'motion_model_input'.
+                - If not enough data points to fit the specified model, use the most complex model in any 'motion_model_input' column that has enough epochs for it (n_fit >= its required epochs, MotionModel.required_epochs()) among the provided motion_models and 'motion_model_input'.
 
             The actual used motion model is stored in the 'motion_model_used' column. The default motion_models are [Empty, Fixed, Linear].
         fixed_params_dict : dict, optional
@@ -1042,6 +1085,45 @@ class StarTable(Table):
             (default) is a conservative choice. By default 100_000.
         verbose : bool, optional
             Print verbose messages or not, by default True
+        demote_held : array_like of bool, shape = [len(self)], optional
+            Stars whose requested model is demoted, when they have too few
+            epochs for it, even if the model's ``demote`` setting would hold
+            it (``'never'``, or ``'on-missing-init'`` with initial values),
+            as with ``demote='always'``. ``MosaicToRef`` passes its
+            reference rows here in the final pass, so a catalog model the
+            detections cannot support does not reach the output. By default
+            None (every model follows its own ``demote``).
+        min_epochs : dict or None, optional
+            Per-run minimum number of distinct epochs, from model name to
+            count, e.g. ``{'Parallax': 4}``. A model left out uses its class
+            attribute ``min_epochs`` (see MotionModel.required_epochs). By
+            default None.
+        min_baseline : dict or None, optional
+            Per-run minimum time span of a star's valid detections, from model
+            name to span in the units of ``t``, e.g. ``{'Linear': 1.0,
+            'Acceleration': 4.0}``. A star below a model's minimum is demoted
+            like a star with too few epochs, with the same ``demote`` rules,
+            so a held model (an ``Orbit`` with initial elements) is not
+            affected. By default None (no baseline gate).
+        model_selection : {'count', 'bic'}, optional
+            'count' (default) gives each star the most complex model its
+            epochs (and baseline) support. 'bic' fits each star with every
+            model those checks allow, up to that one, and keeps the model
+            with the lowest BIC = chi2_x + chi2_y + k ln(2N), where k is the
+            model's number of fit parameters and N the star's number of
+            valid epochs. chi2_x and chi2_y are the fits' own, sum of
+            w * residual**2 with the fit weights; absolute_sigma does not
+            change them. With weighting='std' the weights are 1/xe rather than
+            1/xe**2, so chi2 is not on its usual scale and BIC differences
+            are not calibrated. 'bic' requires 'xe' and 'ye'. It writes the
+            choice to 'motion_model_selected' and each candidate's BIC to
+            'bic_<model>' (NaN where the model was not a candidate). Stars
+            held on their model by ``demote`` are not compared.
+        selected_ceiling : bool, optional
+            Treat an existing 'motion_model_selected' column as a ceiling,
+            like 'motion_model_input': the most complex model the epochs
+            support, but no more complex than the selection. Empty cells
+            have no ceiling. By default False.
 
 
         Raises
@@ -1058,6 +1140,13 @@ class StarTable(Table):
         ###########################
         if weighting not in ['var', 'std']:
             raise ValueError(f"fit_motion_models: Weighting must either be 'var' or 'std', not {weighting}!")
+        if model_selection not in ('count', 'bic'):
+            raise ValueError("fit_motion_models: model_selection must be 'count' or "
+                             f"'bic', not {model_selection!r}")
+        has_errors = ('xe' in self.colnames) and ('ye' in self.colnames)
+        if (model_selection == 'bic') and not has_errors:
+            raise ValueError("fit_motion_models: model_selection='bic' requires "
+                             "'xe' and 'ye' columns")
 
         if ('t' not in self.colnames) and ('list_times' not in self.meta):
             raise KeyError("fit_motion_models: Failed to access time values. No 't' column in table, no 'list_times' in meta.")
@@ -1123,13 +1212,22 @@ class StarTable(Table):
 
             sub_table = self[select_idx]
             orig_meta_keys = set(self.meta.keys())
+
+            # The demotion mask follows the rows into the subtable.
+            sub_demote_held = None
+            if demote_held is not None:
+                sub_demote_held = np.asarray(demote_held, dtype=bool)[select_idx]
+
             sub_table.fit_motion_models(
                 motion_models=motion_models, fixed_params_dict=sub_fixed_params_dict,
                 weighting=weighting, absolute_sigma=absolute_sigma,
                 select_stars=None, keep_existing=keep_existing,
                 bootstrap=bootstrap, seed=seed, mask_value=mask_value, mask_lists=mask_lists,
                 fill_value=fill_value, art_star=art_star, processes=processes,
-                chunksize=chunksize, mp_star_threshold=mp_star_threshold, verbose=verbose
+                chunksize=chunksize, mp_star_threshold=mp_star_threshold, verbose=verbose,
+                demote_held=sub_demote_held, min_epochs=min_epochs,
+                min_baseline=min_baseline, model_selection=model_selection,
+                selected_ceiling=selected_ceiling
             )
 
             for col_name in sub_table.colnames:
@@ -1187,16 +1285,17 @@ class StarTable(Table):
                     motion_models.append(all_mm_map[mm_name])
 
             # Sort motion models by required epochs
-            motion_models = sorted(motion_models, key=lambda mm: mm.n_params)
+            motion_models = sorted(motion_models,
+                                   key=lambda mm: mm.required_epochs(min_epochs))
 
         input_mm_map = {mm.name: mm for mm in motion_models}
 
-        mm_n_params = np.sort([mm.n_params for mm in motion_models])
+        mm_n_params = np.sort([mm.required_epochs(min_epochs) for mm in motion_models])
         if 'motion_model_input' not in self.colnames:
-            # If motion_model_input column is not provided, assert that motion model n_params are unique and sorted
+            # If motion_model_input column is not provided, assert that the models' required epochs are unique and sorted
             # Otherwise the fitter does not know which motion model to use based on n_obs
             assert len(mm_n_params) == len(set(mm_n_params)), \
-                f"fit_motion_models: Provided motion model n_params are not unique! Motion Models are: {[_.name for _ in motion_models]}" + '\n' + "Cannot decide which motion model to use based on n_obs. Please provide unique motion_models or a 'motion_model_input' column."
+                f"fit_motion_models: Provided motion models' required epochs are not unique! Motion Models are: {[_.name for _ in motion_models]}" + '\n' + "Cannot decide which motion model to use based on n_obs. Please provide unique motion_models or a 'motion_model_input' column."
 
 
         ###########################
@@ -1354,15 +1453,21 @@ class StarTable(Table):
         ###########################
         if 'motion_model_input' in self.colnames:
             # Determine which motion model to use based on motion_model_input column
-            # If n_fit < n_params for the input motion model, use the most complicated motion model with n_fit >= n_params
-            required_params = np.array([all_mm_map[mm_name].n_params for mm_name in self['motion_model_input']])
+            # If n_fit < required_epochs() for the input motion model, use the most complicated motion model with n_fit >= required_epochs()
+            required_params = np.array([all_mm_map[mm_name].required_epochs(min_epochs)
+                                        for mm_name in self['motion_model_input']])
             reassign_mm = n_fit < required_params
+            under = reassign_mm.copy()
 
-            # Each model's demote setting decides which under-detected stars keep it.
+            # Each model's demote setting decides which under-detected stars
+            # keep it. Stars in demote_held are demoted regardless.
             mm_input = np.asarray(self['motion_model_input']).astype(str)
             for name in np.unique(mm_input[reassign_mm]):
                 rows = reassign_mm & (mm_input == name)
-                reassign_mm[rows] = ~all_mm_map[name].keep_model_mask(self, rows)
+                keep = all_mm_map[name].keep_model_mask(self, rows)
+                if demote_held is not None:
+                    keep &= ~np.asarray(demote_held, dtype=bool)[rows]
+                reassign_mm[rows] = ~keep
 
             mm_digitized = np.digitize(
                 x=n_fit[reassign_mm],
@@ -1373,8 +1478,11 @@ class StarTable(Table):
             self['motion_model_used'] = self['motion_model_input']
             self['motion_model_used'][reassign_mm] = np.array([motion_models[d].name for d in mm_digitized], dtype=f'U{_MOTION_MODEL_NAME_WIDTH}')
 
+            # Stars kept on their requested model despite too few epochs.
+            held = under & ~reassign_mm
+
         else:
-            # If motion_model_input column is not provided, use the most complicated model in motion_models with n_fit >= n_params.
+            # If motion_model_input column is not provided, use the most complicated model in motion_models with n_fit >= required_epochs().
             mm_digitized = np.digitize(
                 x=n_fit,
                 bins=mm_n_params
@@ -1382,6 +1490,38 @@ class StarTable(Table):
 
             # Assign motion models to stars
             self['motion_model_used'] = np.array([motion_models[d].name for d in mm_digitized], dtype=f'U{_MOTION_MODEL_NAME_WIDTH}')
+            held = np.zeros(N_stars, dtype=bool)
+
+        # Baseline gate and the selection ceiling: demote further where a
+        # model's minimum baseline is not met, or the model is more complex
+        # than an earlier selection. Held stars are left alone.
+        ceiling_on = selected_ceiling and ('motion_model_selected' in self.colnames)
+        if (min_baseline is not None) or ceiling_on or (model_selection == 'bic'):
+            # Time span of each star's valid detections.
+            with np.errstate(invalid='ignore'):
+                t_lo = np.min(np.where(valid_xy, t_data, np.inf), axis=1)
+                t_hi = np.max(np.where(valid_xy, t_data, -np.inf), axis=1)
+            baseline = np.where(n_valid_per_star > 0, t_hi - t_lo, 0.0)
+
+            # Complexity rank of each star's current model: the cap.
+            rank_of = {mm.name: k for k, mm in enumerate(motion_models)}
+            used = np.asarray(self['motion_model_used']).astype(str)
+            cap = np.array([rank_of[name] for name in used], dtype=int)
+            if ceiling_on:
+                # An earlier selection lowers the cap.
+                selected = np.asarray(self['motion_model_selected']).astype(str)
+                selected = np.char.strip(selected)
+                has_sel = np.isin(selected, list(rank_of.keys()))
+                sel_rank = np.array([rank_of.get(name, len(motion_models))
+                                     for name in selected], dtype=int)
+                cap[has_sel] = np.minimum(cap[has_sel], sel_rank[has_sel])
+
+            # Most complex allowed model at or below the cap.
+            gated = _allowed_model_rank(motion_models, n_fit, baseline, cap,
+                                        min_epochs, min_baseline)
+            change = (~held) & (gated >= 0)
+            names = np.array([mm.name for mm in motion_models])
+            self['motion_model_used'][change] = names[gated[change]]
 
         ############################
         # Prepare Fixed Parameters #
@@ -1390,7 +1530,14 @@ class StarTable(Table):
         motion_model_used = [all_mm_map[name] for name in np.unique(self['motion_model_used'])]
         raise_key_error = False
         missing_params = []
-        for mm in motion_model_used:
+
+        # A BIC comparison may fit any model up to each star's current one.
+        models_needing_params = list(motion_model_used)
+        if model_selection == 'bic':
+            top = max(rank_of[mm.name] for mm in motion_model_used)
+            models_needing_params += [mm for mm in motion_models[:top + 1]
+                                      if mm not in models_needing_params]
+        for mm in models_needing_params:
             # Check required fixed parameters
             for param in mm.required_fixed_param_names:
                 # Check in the order of fixed_params_dict -> self columns -> self.meta
@@ -1446,6 +1593,18 @@ class StarTable(Table):
         # looks at it. It's built lazily further down, once we know which
         # stars actually need it (same idea as unmasked_idx below).
 
+
+        ############################
+        ###### BIC comparison ######
+        ############################
+        if model_selection == 'bic':
+            self._select_models_by_bic(
+                motion_models, rank_of, cap, n_fit, baseline, held, n_valid_per_star,
+                t_data, x_data, y_data, xe_data, ye_data,
+                scalar_params, array_params, min_epochs, min_baseline,
+                weighting, absolute_sigma, fill_value)
+            motion_model_used = [all_mm_map[name]
+                                 for name in np.unique(self['motion_model_used'])]
 
         ############################
         ####### Prepare Table ######
@@ -1831,6 +1990,117 @@ class StarTable(Table):
         for mm in motion_model_used:
             self['n_params'][self['motion_model_used'] == mm.name] = mm.n_params
         return
+
+    def _select_models_by_bic(self, motion_models, rank_of, cap, n_fit, baseline, held,
+                              n_valid, t_data, x_data, y_data, xe_data, ye_data,
+                              scalar_params, array_params, min_epochs, min_baseline,
+                              weighting, absolute_sigma, fill_value):
+        """
+        Choose each star's model by BIC among the models it may have.
+
+        Called by fit_motion_models with model_selection='bic', after the
+        count rule and gates have set 'motion_model_used'. Each candidate model
+        is fit to the stars it applies to, in one batch, and each star keeps
+        the model with the lowest BIC = chi2_x + chi2_y + k ln(2N).
+
+        Parameters
+        ----------
+        motion_models : list of MotionModel classes
+            Candidates, simplest first.
+        rank_of : dict
+            Model name -> index in motion_models.
+        cap : numpy array of int, shape = [N_stars]
+            Highest rank each star may have (its count-rule model).
+        n_fit, baseline, held, n_valid : numpy arrays, shape = [N_stars]
+            Distinct epochs, time span, held-model flag and valid epochs.
+        t_data, x_data, y_data, xe_data, ye_data : arrays, shape = [N_stars, N_epochs]
+            The data, invalid cells NaN (x_data etc. may be masked arrays).
+        scalar_params, array_params : dict
+            Fixed parameters, shared and per star.
+        min_epochs, min_baseline : dict or None
+            Per-run gates.
+        weighting : str
+            'var' or 'std'.
+        absolute_sigma : bool
+            As in fit_motion_models.
+        fill_value : float
+            As in fit_motion_models.
+
+        Returns
+        -------
+        None
+            Sets 'motion_model_used' for compared stars, and writes
+            'motion_model_selected' and 'bic_<model>' columns.
+        """
+        n_stars = len(self)
+        plain = lambda arr: np.asarray(arr.data if np.ma.isMaskedArray(arr) else arr,
+                                       dtype=float)
+        t_arr, x_arr, y_arr = plain(t_data), plain(x_data), plain(y_data)
+        xe_arr, ye_arr = plain(xe_data), plain(ye_data)
+
+        # Clear the BIC columns of an earlier comparison.
+        for name in self.colnames:
+            if name.startswith('bic_'):
+                self[name][:] = np.nan
+
+        # Each candidate's BIC, inf where it is not a candidate.
+        best_bic = np.full(n_stars, np.inf)
+        best_name = np.asarray(self['motion_model_used']).astype(str).copy()
+        bic_cols = {}
+        for k, mm in enumerate(motion_models):
+            # Empty fits nothing and is never compared.
+            if mm.n_params == 0:
+                continue
+
+            # Stars that may have this model: epochs, baseline, cap.
+            no_cap = np.zeros(n_stars, dtype=int)
+            ok = (_allowed_model_rank([mm], n_fit, baseline, no_cap,
+                                      min_epochs, min_baseline) == 0)
+            ok &= (k <= cap) & (~held) & (n_valid > 0)
+            idx = np.flatnonzero(ok)
+            if len(idx) == 0:
+                continue
+
+            # Fit them all at once.
+            fixed_batch = {**scalar_params,
+                           **{key: val[idx] for key, val in array_params.items()}}
+            init_guess = {name: np.asarray(self[name][idx], dtype=float)
+                          for name in mm.fit_param_names if name in self.colnames}
+            result = mm().fit(t_arr[idx], x_arr[idx], y_arr[idx], xe_arr[idx],
+                              ye_arr[idx], fixed_params_dict=fixed_batch,
+                              params_init_guess_dict=init_guess, weighting=weighting,
+                              absolute_sigma=absolute_sigma, fill_value=fill_value,
+                              verbose=False)
+
+            # Total chi2 over x and y.
+            chi2 = (np.asarray(result[2], dtype=float)
+                    + np.asarray(result[3], dtype=float))
+
+            # BIC = chi2 + k ln(2N); a failed fit is never chosen.
+            bic = chi2 + mm.n_params * np.log(2.0 * n_valid[idx])
+            bic = np.where(np.isfinite(bic), bic, np.inf)
+            column = np.full(n_stars, np.nan)
+            column[idx] = bic
+            bic_cols['bic_' + mm.name] = column
+
+            # Keep it where it beats the simpler models (ties go simpler).
+            better = bic < best_bic[idx]
+            best_bic[idx[better]] = bic[better]
+            best_name[idx[better]] = mm.name
+
+        # The compared stars take their best model.
+        compared = np.isfinite(best_bic)
+        self['motion_model_used'][compared] = best_name[compared]
+
+        # Record the choice, and each candidate's BIC.
+        name_dtype = f'U{_MOTION_MODEL_NAME_WIDTH}'
+        self['motion_model_selected'] = Column(
+            np.asarray(self['motion_model_used']).astype(name_dtype),
+            name='motion_model_selected')
+        for name, column in bic_cols.items():
+            self[name] = column
+
+        return None
 
     def predict_positions(self, times, fixed_params_dict=None, fill_value=np.nan):
         """Infer star positions at given times using fitted motion models.

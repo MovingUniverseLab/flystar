@@ -122,3 +122,12 @@ docs/jupyter_execute/
 # Tracking it makes every build dirty the tree, which appends a ".d<date>"
 # suffix to the version -- including on tagged release builds.
 flystar/version.py
+
+# LaTeX build files (e.g. docs/plans/*/*.tex built with latexmk). The .log
+# files are covered by *.log above.
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz
+*.toc

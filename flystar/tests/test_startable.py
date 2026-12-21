@@ -1,5 +1,4 @@
 import os
-import pdb
 import pytest
 import flystar
 import numpy as np
@@ -23,8 +22,6 @@ def test_StarTable_init1():
 
     N_stars = len(cat_tab)
     N_lists = cat_tab['x'].shape[1]
-    print(N_stars, N_lists)
-    print(cat_tab['x'].shape)
 
     # Make a fake 2D array of names per epoch. We will call them "id".
     # Note that all of these inputs will be numpy arrays.
@@ -563,7 +560,7 @@ def test_combine_lists_weight_fallback():
 
 def test_add_starlist():
     """
-    Test the startables.combine_lists() functionality.
+    Test StarTable.add_starlist().
     """
     t = make_star_table()
     t_orig = Table(t)
@@ -794,7 +791,6 @@ def test_fit_motion_models():
     # Test mask_list
     #########
     # Test 5a: Masked
-    print("Testing Masked List")
     tt.fit_motion_models(verbose=False, mask_lists=[1])
     np.testing.assert_allclose(np.arange(2.25, 48, 5), tt['x0'].data)
     np.testing.assert_allclose(np.arange(2.25, 48, 5), tt['y0'].data)
@@ -828,7 +824,6 @@ def test_fit_motion_model_2epoch():
     assert all([_ in tab_2.colnames for _ in ['n_fit', 't0', 'x0', 'y0', 'vx', 'vy', 'x0_err', 'y0_err', 'vx_err', 'vy_err']])
 
     # 2 detections
-    print(tab1.meta)
     np.testing.assert_almost_equal(tab_2['x0'][0], tab_2['x'][0,0], 1)
     np.testing.assert_equal(tab_2['n_fit'][0], 2)
 
@@ -1025,3 +1020,153 @@ def make_tiny_star_table():
 
 if __name__ == "__main__":
     test_combine_lists()
+
+def _motion_table(t, vx, noise=0.002, seed=4):
+    """
+    One-row-per-star StarTable for model selection tests.
+
+    Parameters
+    ----------
+    t : array_like, shape = [N_epochs]
+        Epochs, shared by every star.
+    vx : array_like, shape = [N_stars]
+        True x velocity of each star; y is constant.
+    noise : float, optional
+        Position noise, also the xe/ye, by default 0.002.
+    seed : int, optional
+        Random seed, by default 4.
+
+    Returns
+    -------
+    tab : StarTable
+        With x, y, xe, ye, t, all shape [N_stars, N_epochs].
+    """
+    rng = np.random.default_rng(seed)
+    t = np.asarray(t, dtype=float)
+    vx = np.asarray(vx, dtype=float)
+    n_stars, n_epochs = len(vx), len(t)
+
+    # Shape of x, y: [N_stars, N_epochs]
+    x = (1.0 + vx[:, None] * (t[None, :] - t.mean())
+         + rng.normal(0, noise, (n_stars, n_epochs)))
+    y = 2.0 + rng.normal(0, noise, (n_stars, n_epochs))
+    tab = StarTable(name=np.array([f's{i}' for i in range(n_stars)]), x=x, y=y,
+                    m=np.full((n_stars, n_epochs), 15.0),
+                    xe=np.full((n_stars, n_epochs), noise),
+                    ye=np.full((n_stars, n_epochs), noise),
+                    me=np.full((n_stars, n_epochs), 0.01),
+                    t=np.tile(t, (n_stars, 1)))
+
+    return tab
+
+
+def test_min_baseline_demotes_short_arcs():
+    """Three epochs within 0.1 yr: Linear by count, Fixed with min_baseline."""
+    t = [2020.0, 2020.05, 2020.1]
+    tab = _motion_table(t, [0.5])
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False)
+    assert tab['motion_model_used'][0] == 'Linear'
+
+    tab = _motion_table(t, [0.5])
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                          min_baseline={'Linear': 1.0})
+    assert tab['motion_model_used'][0] == 'Fixed'
+    assert ('vx' not in tab.colnames) or np.isnan(tab['vx'][0])
+
+    # Prediction follows: the star stays at x0 at any epoch.
+    x_pred, _, _, _ = tab.predict_positions(2030.0)
+    assert x_pred[0] == pytest.approx(tab['x0'][0])
+
+    return None
+
+
+def test_min_epochs_per_run():
+    """A per-run min_epochs overrides the class attribute for this fit only."""
+    t = [2020.0, 2021.0, 2022.0]
+    tab = _motion_table(t, [0.5])
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                          min_epochs={'Linear': 4})
+    assert tab['motion_model_used'][0] == 'Fixed'
+    assert motion_model.Linear.min_epochs is None
+    assert motion_model.Linear.required_epochs({'Linear': 4}) == 4
+    assert motion_model.Linear.required_epochs() == 2
+
+    return None
+
+
+def test_bic_selects_linear_for_motion_and_fixed_for_still_stars():
+    """
+    BIC keeps Linear for a real motion over a long baseline and Fixed for a
+    constant position, where the count rule gives both Linear.
+    """
+    t = np.arange(2010.0, 2020.0)
+    tab = _motion_table(t, [0.01, 0.0])
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False)
+    np.testing.assert_array_equal(tab['motion_model_used'], ['Linear', 'Linear'])
+
+    tab = _motion_table(t, [0.01, 0.0])
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                          model_selection='bic')
+    np.testing.assert_array_equal(tab['motion_model_used'], ['Linear', 'Fixed'])
+    np.testing.assert_array_equal(tab['motion_model_selected'], ['Linear', 'Fixed'])
+
+    # BIC = chi2_x + chi2_y + k ln(2N); the chosen model's is the lower.
+    assert tab['bic_Linear'][0] < tab['bic_Fixed'][0]
+    assert tab['bic_Fixed'][1] < tab['bic_Linear'][1]
+    expected = tab['chi2_x'][1] + tab['chi2_y'][1] + np.log(20)
+    assert tab['bic_Fixed'][1] == pytest.approx(expected)
+
+    # The still star has no velocity, so prediction keeps it at x0.
+    assert np.isnan(tab['vx'][1])
+    x_pred, _, _, _ = tab.predict_positions(2030.0)
+    assert x_pred[1] == pytest.approx(tab['x0'][1])
+    assert x_pred[0] != pytest.approx(tab['x0'][0])
+
+    return None
+
+
+def test_bic_is_not_capped_by_an_earlier_choice():
+    """
+    A star set to Fixed at one comparison gets Linear at a later one once
+    its detections support it; between comparisons the choice is a ceiling.
+    """
+    t = np.arange(2010.0, 2020.0)
+    tab = _motion_table(t, [0.0], noise=0.002)
+
+    # Noise-free: still for three epochs, then moving 0.01 per year.
+    full_x = np.where(t > 2012.0, 1.0 + 0.01 * (t - 2012.0), 1.0)[None, :]
+    tab['y'][:] = 2.0
+
+    # With the first three epochs only, there is no motion to see.
+    tab['x'][:] = np.where(t > 2012.0, np.nan, full_x)
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                          model_selection='bic')
+    assert tab['motion_model_selected'][0] == 'Fixed'
+
+    # All epochs, count rule with the ceiling: still Fixed.
+    tab['x'][:] = full_x
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                          selected_ceiling=True)
+    assert tab['motion_model_used'][0] == 'Fixed'
+
+    # Without it the count rule gives Linear.
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False)
+    assert tab['motion_model_used'][0] == 'Linear'
+
+    # A new comparison is not capped by the earlier Fixed.
+    tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                          model_selection='bic')
+    assert tab['motion_model_selected'][0] == 'Linear'
+
+    return None
+
+
+def test_bic_requires_errors():
+    """model_selection='bic' needs xe and ye."""
+    tab = _motion_table(np.arange(2010.0, 2015.0), [0.01])
+    tab.remove_columns(['xe', 'ye'])
+    with pytest.raises(ValueError, match='xe'):
+        tab.fit_motion_models(motion_models=['Fixed', 'Linear'], verbose=False,
+                              model_selection='bic')
+
+    return None

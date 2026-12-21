@@ -77,6 +77,29 @@ coordinates,
 ``obsLocation``. Note that ``fit_motion_models`` currently applies a single
 ``obsLocation`` to every star in the table.
 
+:math:`\boldsymbol{P}(t)` is the east/north projection of
+:math:`-\boldsymbol{r}_\mathrm{obs}(t)/(1\,\mathrm{au})`, where
+:math:`\boldsymbol{r}_\mathrm{obs}` is the observer's position measured from the
+**Solar System barycenter**, the reference point Gaia and Hipparcos use (and
+BAGLE). So :math:`x_0, y_0` are the star's position as seen from the
+barycenter, directly comparable with Gaia's ``ra`` and ``dec``. Earlier
+versions of FlyStar measured the observer from the Sun; the two differ by
+:math:`\pi` times the Sun's offset from the barycenter (:math:`\lesssim 0.01`
+au), so fitted :math:`x_0, y_0` (and, through their correlation,
+:math:`v_x, v_y`) shift by up to about 10 :math:`\mu`\ as per mas of parallax.
+The fitted :math:`\pi` is essentially unchanged.
+
+The observer's position comes from:
+
+- ``obsLocation='earth'`` (the default), or any other body astropy's JPL
+  ephemeris knows: astropy with JPL **DE440s**
+  (:data:`flystar.parallax.EPHEMERIS`). Times must be TDB.
+- Anything else, such as a spacecraft (JWST is ``'-170'``): JPL Horizons,
+  queried by its Horizons name or ID for barycentric, ICRF-equatorial vectors
+  on a 1-day grid and spline-interpolated to the epochs. Horizons uses DE441,
+  which shares DE440s's barycenter, so Earth and spacecraft observers use the
+  same reference point. This needs network access and ``astroquery``.
+
 .. _orbits:
 
 Orbits
@@ -306,7 +329,7 @@ Two columns govern this, and the asymmetry between them matters:
 
 1. **No** ``motion_model_input`` **column.** Each star gets the most complex
    model in your ``motion_models`` list it has enough epochs to support
-   (``n_fit >= n_params``). If two candidates share the same ``n_params`` this
+   (``n_fit >= required_epochs()``, see below). If two candidates need the same number of epochs this
    is ambiguous and raises ``AssertionError`` rather than guessing -- supply
    ``motion_model_input`` to disambiguate.
 2. **With a** ``motion_model_input`` **column.** Your request wins wherever the
@@ -330,6 +353,38 @@ model instead of failing.
    # Always check what you got, not what you asked for.
    import numpy as np
    print(np.unique(table['motion_model_used'], return_counts=True))
+
+A star needs ``required_epochs()`` distinct epochs before a model is chosen
+for it. That is the model's ``min_epochs`` attribute if set, otherwise
+``n_params``. ``Parallax`` sets ``min_epochs = 4``: three epochs determine its
+five parameters, but three epochs in one season cannot separate the parallax
+from the proper motion. To change the threshold, set the class attribute
+before fitting. It applies to every later fit in the session, including the
+aligners:
+
+.. code-block:: python
+
+   from flystar import motion_model
+   motion_model.Parallax.min_epochs = 3   # allow Parallax from 3 epochs
+
+The setting lasts for the Python process, so a new script or notebook kernel
+starts again from the default. flystar reads it each time it fits, so one
+script can change it between runs:
+
+.. code-block:: python
+
+   from flystar import align
+
+   motion_model.Parallax.min_epochs = 3
+   msc1 = align.MosaicToRef(...)
+   msc1.fit()                              # run 1: Parallax from 3 epochs
+
+   motion_model.Parallax.min_epochs = 4
+   msc2 = align.MosaicToRef(...)
+   msc2.fit()                              # run 2: Parallax from 4 epochs
+
+An aligner keeps no copy of the value. If ``msc1`` fits again after the
+change, for example in a refit or a bootstrap, it uses 4.
 
 Whether such a fallback happens is set by each model's ``demote`` attribute.
 Most models use ``'always'``. ``Orbit`` uses ``'on-missing-init'``: a star
@@ -929,6 +984,10 @@ What to declare
        (``Parallax``'s ``{'pa': 0., 'obsLocation': 'earth'}``).
    * - ``fixed_param_names``
      - ``required_fixed_param_names + list(optional_fixed_params)``.
+   * - ``min_epochs``
+     - Optional; defaults to ``None`` (``n_params``). Fewest distinct epochs
+       before the model is chosen for a star. Set it higher when the minimal
+       fit is too poorly constrained to be useful (``Parallax`` uses 4).
    * - ``demote``
      - Optional; defaults to ``'always'``. What to do with a star that requests
        this model but has fewer than ``n_params`` epochs: ``'always'`` demote,

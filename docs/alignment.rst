@@ -170,6 +170,19 @@ Matching
    * - ``match_sigma_mag``
      - ``None``
      - ``'chi2'`` only. Magnitude scale, measured the same way.
+   * - ``ambiguous``
+     - ``'new_row'``
+     - In the iterations, whether an ambiguous detection becomes a new row
+       (``'new_row'``) or is left out of that pass (``'drop'``). See
+       :ref:`unpaired-detections`.
+   * - ``final_unmatched``
+     - ``'drop'``
+     - In the final re-match, whether a detection with no candidate is left
+       out and recorded (``'drop'``) or becomes a new row (``'new_row'``).
+   * - ``final_ambiguous``
+     - ``'drop'``
+     - The same for an ambiguous detection in the final re-match. New rows
+       from ambiguous detections are marked ``from_ambiguous``.
 
 The initial guess
 -----------------
@@ -257,7 +270,8 @@ Which stars drive the fit
      - Called with ``(ref_table, iteration)`` after every iteration, and once
        more with the number of iterations. Set ``use_in_trans = False`` on a
        row to drop that star from later transformations while keeping it in
-       the output.
+       the output. During the iterations the table has only the alignment
+       columns; see ``keep_columns``.
    * - ``ref_index``
      - ``0``
      - :class:`~flystar.align.MosaicSelfRef` only. Which list seeds the frame on
@@ -281,6 +295,26 @@ Which stars drive the fit
        absolute frame such as Gaia; ``True`` treats the reference as an initial
        guess.  'periter' updates only on the final list pass; 'atend' keeps
        original values everywhere.  See also update_ref_motion below.
+       In the output, catalog motion models survive only with ``False`` or
+       for frozen stars; otherwise every catalog star gets the model its
+       detections support, and a catalog ``Orbit`` with too few epochs is
+       demoted. ``motion_model_from_ref`` marks the rows whose motion model
+       is the catalog's.
+   * - ``keep_ref_orig``
+     - ``'footprint'`` / ``False``
+     - Which reference rows survive when rows with no detections are removed,
+       after each iteration and after the final pass. ``False`` removes them
+       like any other row; ``'footprint'`` keeps those inside the union of the
+       convex hulls of the lists' transformed detections; ``True`` keeps all.
+       Between iterations a kept row gets its reference values back, so the
+       next pass matches against the catalog rather than a refit with no data.
+       In the output it has ``n_detect = 0`` and keeps its catalog values
+       under ``update_ref_orig=False`` or when frozen; otherwise it is
+       ``Empty``. ``self.removed_rows`` records the removed rows, and
+       ``ref_table.meta`` counts them per cleanup (``n_removed_rows``,
+       ``n_removed_ref_orig``, ``n_kept_ref_orig``). The default is
+       ``'footprint'`` for :class:`~flystar.align.MosaicToRef` and ``False``
+       for :class:`~flystar.align.MosaicSelfRef`.
 
 .. _update-ref-motion:
 
@@ -381,6 +415,24 @@ These are handed straight to
    * - ``absolute_sigma``
      - ``True``
      - ``scipy``'s convention for the reported errors.
+   * - ``min_epochs``
+     - ``None``
+     - Per-run minimum number of epochs per model, e.g. ``{'Parallax': 4}``.
+       A model left out uses its class's ``min_epochs``. See
+       :ref:`choosing-models`.
+   * - ``min_baseline``
+     - ``None``
+     - Per-run minimum time span per model, in the units of ``t``, e.g.
+       ``{'Linear': 1.0}``. Off by default.
+   * - ``model_selection``
+     - ``'count'``
+     - ``'count'``: the most complex model a star's epochs support.
+       ``'bic'``: compare the allowed models by BIC.
+   * - ``model_selection_at``
+     - ``'iteration'``
+     - With ``'bic'``, where models are compared: after each iteration's
+       last list and in the final pass (``'iteration'``), or only in the final
+       pass (``'final'``).
 
 .. admonition:: Ways to name a motion model
    :class: note
@@ -417,6 +469,49 @@ These are handed straight to
    one list needs a different transformation from the rest. See
    :doc:`transformations`.
 
+.. _choosing-models:
+
+How each star's model is chosen
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+By default (``model_selection='count'``) a star gets the most complex model in
+``motion_models`` that its number of distinct epochs supports. Each model's
+threshold is its class attribute ``min_epochs`` (``Linear`` 2,
+``Acceleration`` 3, ``Parallax`` 4), and ``min_epochs`` overrides it for one
+run. ``min_baseline`` adds a second gate: a star whose detections span less
+time than a model's baseline is demoted, as if it had too few epochs. A
+``motion_model_input`` column is a ceiling, never a floor, and frozen rows and
+held orbits are not demoted.
+
+With ``model_selection='bic'``, the count rule and the baseline gate decide
+only which models a star *may* have. Each star is then fit with every allowed
+model and keeps the one with the lowest
+
+.. math::
+
+   \mathrm{BIC} = \chi^2_x + \chi^2_y + k \ln(2N),
+
+where :math:`k` is the model's number of fit parameters and :math:`N` the
+star's number of valid epochs; ties go to the simpler model. The
+:math:`\chi^2` is the one the fit already reports, so with
+``vel_weights='std'`` it is not on its usual scale and BIC differences are not
+calibrated. ``'bic'`` needs ``xe`` and ``ye``.
+
+The comparison fits every candidate model, so it runs only at selection points
+rather than at every per-list update. With ``model_selection_at='iteration'``
+(the default) those are the update after the last list of each iteration and
+the final pass; between them, the per-list updates use the count rule capped
+at the last choice, so a star chosen as ``Fixed`` stays ``Fixed`` for the next
+iteration's matching. With ``'final'`` the iterations use the count rule
+alone and models are compared once. A comparison is not capped by an earlier
+choice, so a star can move up once it has the epochs.
+
+The choice is written to ``motion_model_selected``, and each candidate's
+BIC to ``bic_<model>`` (NaN where the model was not tried).
+``calc_bootstrap_errors`` reuses the final choice in every draw rather than
+comparing again, so its errors leave out the uncertainty in the choice of
+model.
+
 Output and bookkeeping
 ----------------------
 
@@ -448,6 +543,12 @@ Output and bookkeeping
      - If an input list carries its own ``n_detect`` (because it is itself the
        output of an earlier align), add that instead of counting 1, so
        ``n_detect`` totals raw detections.
+   * - ``keep_columns``
+     - ``None``
+     - Which starlist columns the iterations carry. ``None``: only the
+       columns the alignment uses; the reference list's other columns are
+       added to ``ref_table`` at the end. A list of names: those as well.
+       ``'all'``: every column, as before. See :ref:`Extra columns <extra-columns>`.
    * - ``verbose``
      - ``True``
      - ``0``-``9``, or ``False``/``True`` for least/most.
@@ -460,6 +561,33 @@ every matched measurement -- ``x``, ``y``, ``m`` and their uncertainties, one
 column per input list -- and the collapsed per-star quantities: ``x0``, ``y0``,
 ``m0``, their ``_err`` counterparts, ``n_detect``, and the motion-model
 parameters with ``motion_model_used`` recording which model each star got.
+
+Other bookkeeping columns: ``motion_model_from_ref`` is True where a row's
+motion model is the input's rather than fit here (frozen rows, and in
+:class:`~flystar.align.MosaicToRef` every catalog row under
+``update_ref_orig=False``); ``from_ambiguous``, present with
+``final_ambiguous='new_row'``, marks rows made from ambiguous detections in
+the final re-match. ``self.dropped_detections`` lists the detections the final
+re-match left out, and ``self.removed_rows`` the rows removed for having no
+detections; ``ref_table.meta`` carries the counts of both (see
+:ref:`unpaired-detections` and ``keep_ref_orig``).
+
+.. _extra-columns:
+
+Columns the alignment does not use (fluxes, quality flags, catalog ids) are
+not carried through the iterations. The alignment uses ``name``, ``x``, ``y``,
+``m``, ``xe``, ``ye``, ``me``, ``t``, ``w``, ``use_in_trans``, ``n_detect``,
+the motion-model columns and the columns FlyStar writes itself; the rest of
+the reference list's columns (``star_lists[ref_index]``, or the
+:class:`~flystar.align.MosaicToRef` catalog) are added to ``ref_table`` at the
+end of ``fit()``, one column per list, read from each list through
+``idx_in_list``. The values, and the placeholders where a star was not
+detected or a list lacks the column, are the same as when the columns are
+carried; only the column order differs (these columns come last), and as
+before a column that only some non-reference lists have does not appear. An
+``iter_callback`` sees these columns only in its last call. Name the columns
+it needs in ``keep_columns``, or pass ``keep_columns='all'`` to carry
+everything as earlier versions did.
 
 ``self.trans_list`` holds the derived :class:`~flystar.transforms.Transform2D`
 objects, one per input list. If ``calc_trans_inverse=True`` was set,
@@ -490,7 +618,82 @@ the tolerances is resolved.
     one a few hundredths of a magnitude nearer -- and each discarded star then
     becomes a duplicate reference row that makes the next star list ambiguous in
     turn, so one split seeds the next. Use it to reproduce alignments made
-    before ``'chi2'`` became the default.
+    before ``'chi2'`` became the default. ``ambiguous='drop'`` stops the
+    discarded stars from becoming rows (see :ref:`unpaired-detections`).
+
+.. _unpaired-detections:
+
+Unmatched and ambiguous detections
+----------------------------------
+
+Every detection that is not matched is one of two kinds, as
+:func:`~flystar.match.match` reports with ``return_status=True``:
+
+ambiguous
+    At least one reference row was a candidate inside ``dr_tol`` (and
+    ``dm_tol``), but the detection was matched to none: no candidate won by
+    ``dchi2_tol`` (``'chi2'``), its nearest candidate in position was not its
+    nearest in magnitude (``'legacy'``), or its candidate went to another
+    detection.
+unmatched
+    No reference row was a candidate.
+
+What happens to each depends on the stage and on three options:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 18 32 32
+
+   * - Detection
+     - Stage
+     - ``'new_row'``
+     - ``'drop'``
+   * - unmatched
+     - iterations
+     - Always: a new row. This is how stars missing from the reference are
+       found.
+     - Not available.
+   * - ambiguous
+     - iterations (``ambiguous``)
+     - Default. A new row, which may split an existing star into two rows.
+     - Left out of this pass. It can still match in a later pass.
+   * - unmatched
+     - final re-match (``final_unmatched``)
+     - A new row.
+     - Default. Left out and recorded.
+   * - ambiguous
+     - final re-match (``final_ambiguous``)
+     - A new row, with ``from_ambiguous`` True.
+     - Default. Left out and recorded.
+
+The defaults reproduce earlier versions. In the final re-match, new rows are
+added list by list, right after each list is matched, so a star seen in
+several lists gets one row that the later lists match, not one row per list.
+A new row starts at its detection's position, gets a unique name and a
+``name_key`` like any row added in the iterations, and is then fit with the
+rest: a row seen once comes out ``Fixed``.
+
+Nothing the final re-match leaves out goes unrecorded:
+
+- ``self.dropped_detections`` is a table with one row per detection left out:
+  ``list_index``, ``idx_in_list`` (its row in that star list), ``name``,
+  ``x``, ``y``, ``m`` (transformed into the reference frame) and ``reason``
+  (``'unmatched'`` or ``'ambiguous'``).
+- ``ref_table.meta`` holds one count per list for each outcome:
+  ``final_n_matched``, ``final_n_new_unmatched``, ``final_n_new_ambiguous``,
+  ``final_n_dropped_unmatched`` and ``final_n_dropped_ambiguous``. For every
+  list they add up to its number of detections.
+
+.. code-block:: python
+
+    msc.fit()
+    dropped = msc.dropped_detections
+    print(np.unique(dropped['reason'], return_counts=True))  # left out, by reason
+    print(msc.ref_table.meta['final_n_dropped_ambiguous'])   # per list
+
+A large ``final_n_dropped_ambiguous`` means many detections sit near more than
+one reference row, often because earlier passes split stars into several rows;
+``ambiguous='drop'`` in the iterations prevents those splits.
 
 The initial guess for the first transformation comes from
 ``init_guess_mode='miracle'`` (:func:`~flystar.match.miracle_match_briteN`,
@@ -528,13 +731,25 @@ without dropping them from the output. In order of increasing specificity:
     not continue to influence it.
 
 The ``'w'`` column
-    An optional per-star weight column on an input
-    :class:`~flystar.starlists.StarList`. The weight entering the
-    transformation is ``star_list['w'] * ref_list['w'] * weight_from_keyword``.
-    This is the most flexible knob, letting you decide as a function of both
-    star and epoch what is good enough to constrain the transformation. Being
-    usable (``w > 0``) is necessary but not sufficient -- magnitude limits and
-    outlier rejection still take precedence.
+    An optional per-detection weight column on an input
+    :class:`~flystar.starlists.StarList`, finite and ``>= 0``. It decides, for
+    each star and epoch, what is good enough to constrain that list's
+    transformation. A detection with ``w == 0`` takes no part in it at all: not
+    in the initial guess, the transformation match, the outlier rejection, the
+    fit or the bootstrap; it is still matched and averaged into the output.
+    For ``w > 0`` the weight entering the fit is
+    ``w * weight_from_keyword`` (see ``trans_weights``). A list without the
+    column has ``w = 1``. Being usable (``w > 0``) is necessary but not
+    sufficient -- magnitude limits and outlier rejection still take
+    precedence. There is no reference-side ``w``: on the reference side, the
+    reference table's ``use_in_trans`` decides, as below. When any list
+    carries ``w`` (or ``use_in_trans``), ``ref_table`` gets a per-list ``w``
+    column with each matched detection's weight.
+
+A starlist's ``'use_in_trans'`` column
+    An alias for ``w`` in {0, 1}: ``False`` means ``w = 0``. If a list has
+    both, the weight is ``w`` where ``use_in_trans`` is ``True`` and 0 where it
+    is ``False``. (Earlier versions ignored this column on the starlists.)
 
 ``iter_callback``
     A function called with ``(ref_table, iteration)`` at the end of every
@@ -543,6 +758,9 @@ The ``'w'`` column
     that final call can be told apart from the end of the last iteration. The table handed in is the live
     ``ref_table``, so setting ``use_in_trans = False`` on a row excludes that
     star from subsequent transformations while keeping it in the output.
+    During the iterations that table has only the alignment columns; a
+    callback that reads another starlist column needs it in ``keep_columns``
+    (see :ref:`Extra columns <extra-columns>`).
 
 .. code-block:: python
 
@@ -571,13 +789,175 @@ count.
 Getting to an absolute frame
 ============================
 
-After a relative alignment, :mod:`flystar.analysis` provides the Gaia path:
-:func:`~flystar.analysis.query_gaia`,
+:mod:`flystar.analysis` provides the Gaia path from a relative alignment to
+ICRS: :func:`~flystar.analysis.query_gaia`,
 :func:`~flystar.analysis.prepare_gaia_for_flystar` and
-:func:`~flystar.analysis.project_gaia` to build the reference list, then
-:meth:`~flystar.startables.StarTable.shift_reference_frame` to apply the
-resulting velocity and parallax offsets to both the fitted motion parameters
-and the time-series astrometry.
+:func:`~flystar.analysis.project_gaia` build the reference list,
+:class:`~flystar.align.MosaicToRef` aligns your star lists to it, and
+:func:`~flystar.analysis.startable_to_radec` converts the result back to RA,
+Dec, proper motions and parallax.
+:meth:`~flystar.startables.StarTable.shift_reference_frame` applies velocity
+and parallax offsets to both the fitted motion parameters and the time-series
+astrometry when you only want to move a relative frame onto Gaia's.
+
+The derivations, the size of each effect and the decisions behind the defaults
+are in ``docs/plans/tangent_plane/tangent_plane_report.pdf`` in the
+repository.
+
+The frame
+---------
+
+The Gaia reference list is a plane of arcsec offsets about a fixed **projection
+center** (the tangent point) that you choose:
+
+- **Axes.** :math:`x` is west-positive and :math:`y` north-positive, like a
+  north-up image: :math:`x = -\xi`, :math:`y = \eta`, with :math:`(\xi, \eta)`
+  the standard (east, north) coordinates of the projection.
+- **Center.** Given in ICRS, as a :class:`~astropy.coordinates.SkyCoord`, as
+  numbers in degrees, or as sexagesimal strings (RA in hours). It does not move
+  with the target. Put it near the middle of the field: projection errors grow
+  with distance from it.
+- **Epoch.** Each star's position is at its own catalog epoch, stored as
+  ``t0`` (J2016.0 for DR3).
+- **Parallax.** Positions are as seen from the **Solar System barycenter**,
+  like Gaia's, so a star's fitted ``x0``, ``y0`` and parallax are directly
+  comparable with Gaia's (see :doc:`motion_models`).
+
+The ``projection`` keyword chooses how the sphere is flattened:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - ``projection``
+     - What it is
+   * - ``'gnomonic'``
+     - **Default.** The tangent-plane (TAN) projection, the same as a FITS
+       ``TAN`` WCS. Proper motions and their errors are rotated into the plane
+       with the projection's Jacobian at each star.
+   * - ``'flat'``
+     - A scaled equirectangular projection,
+       :math:`\xi = (\alpha - \alpha_0)\cos\delta_0`,
+       :math:`\eta = \delta - \delta_0`, with proper motions and errors
+       transformed consistently. It differs from ``'gnomonic'`` by about
+       0.15 mas for a 10" adaptive-optics field at the Galactic Center, but by
+       5 mas at 1' (17 mas at :math:`\delta_0 = +60^\circ`), growing as the
+       square of the distance from the center.
+   * - ``'flat_legacy'``
+     - FlyStar's old code path, kept bit for bit for regression testing only.
+       It will be removed before the next release; do not use it for new work.
+
+Every table that :func:`~flystar.analysis.prepare_gaia_for_flystar` and
+:func:`~flystar.analysis.project_gaia` return records its frame in ``meta``:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 76
+
+   * - Key
+     - Meaning
+   * - ``projection``
+     - ``'gnomonic'``, ``'flat'`` or ``'flat_legacy'``.
+   * - ``proj_ra0``, ``proj_dec0``
+     - The projection center (deg, ICRS).
+   * - ``frame``
+     - ``'icrs'``.
+   * - ``parallax_ref``
+     - ``'ssb'``: parallax measured from the Solar System barycenter.
+   * - ``data_release``, ``ref_epoch``
+     - The Gaia release and its catalog epoch.
+   * - ``bright_pm_corrected``
+     - Whether the bright-star proper-motion correction was applied.
+   * - ``epoch``, ``include_parallax``
+     - :func:`~flystar.analysis.project_gaia` only: the epoch projected to, and
+       whether the parallax shift was added.
+
+Building the reference list
+---------------------------
+
+.. code-block:: python
+
+   from astropy.coordinates import SkyCoord
+   from flystar import analysis
+
+   center = SkyCoord('17:51:40.2082 -29:53:26.502', unit=('hourangle', 'deg'))
+
+   gaia = analysis.query_gaia(center, search_radius=30.0)        # arcsec
+
+   # Each star at its catalog epoch, with its proper motion and parallax,
+   # ready to use as the reference list for MosaicToRef.
+   ref = analysis.prepare_gaia_for_flystar(gaia, center)
+
+   # Or: Gaia's positions at one epoch, as a StarList. The barycentric
+   # parallax shift for an observer at the Earth is included by default.
+   lis = analysis.project_gaia(gaia, 2021.37, center)
+
+Things to know:
+
+- :func:`~flystar.analysis.project_gaia` moves each star **on the sky** from
+  its catalog epoch to ``epoch`` and only then projects it, so the result does
+  not depend on the order of the two steps. Its errors include Gaia's
+  correlations between position, proper motion and parallax.
+- **Parallax is included by default** (``include_parallax=True``). ``epoch``
+  is then taken as an exact UTC decimal year. Stars without a Gaia parallax
+  are not shifted. Pass ``include_parallax=False`` for a table that has no
+  parallax columns.
+- ``correct_bright_pm=True`` applies the Cantat-Gaudin & Brandt (2021)
+  correction to the proper motions of stars with :math:`G \le 13`. Their
+  motions are rotated relative to the faint-star frame by up to a few tens of
+  :math:`\mu`\ as/yr, which matters when bright and faint reference stars are
+  mixed. It is off by default and supports DR3 (and EDR3) only.
+- The tables keep each star's ``ra`` and ``dec`` (deg) as columns.
+
+Back to RA and Dec
+------------------
+
+:func:`~flystar.analysis.startable_to_radec` inverts the frame. It returns
+a table with Gaia's column names and units: ``ra``, ``dec``, ``ra_error``,
+``dec_error``, ``pmra``, ``pmdec``, their errors, ``parallax`` and
+``parallax_error``, plus ``ref_epoch`` and the spherical offsets ``dlon``,
+``dlat`` from the reference point.
+
+You must pass the frame: the center ``ra_ref``, ``dec_ref`` and the
+``projection`` (keyword only) are required. The function never reads them
+from the table's ``meta``, because an alignment can shift, scale or rotate
+its output relative to the reference list. For a table aligned to a Gaia
+reference list, take them from that list's ``meta``:
+
+.. code-block:: python
+
+   from flystar import align
+
+   msc = align.MosaicToRef(ref, star_lists, ...)
+   msc.fit()
+   tab = msc.ref_table
+
+   # The frame of the Gaia reference list.
+   frame = dict(ra_ref=ref.meta['proj_ra0'], dec_ref=ref.meta['proj_dec0'],
+                projection=ref.meta['projection'])
+
+   radec = analysis.startable_to_radec(tab, **frame)       # each star at its t0
+   radec_2020 = analysis.startable_to_radec(tab, **frame, epoch=2020.0)
+
+The center can also be a SkyCoord (with ``dec_ref`` omitted) or a
+sexagesimal string, as for :func:`~flystar.analysis.prepare_gaia_for_flystar`.
+``parallax_ref`` (default ``'ssb'``) is only recorded in the output ``meta``.
+
+For a frame that is offset, in other units or rotated, ``ra_ref``,
+``dec_ref`` give the ICRS position of the plane point ``(x_ref, y_ref)``
+(default ``(0, 0)``), ``scale`` the arcsec per unit (for a frame in pixels),
+and ``pa`` the position angle of :math:`+y` east of north:
+
+.. code-block:: python
+
+   radec = analysis.startable_to_radec(tab, ra_ref=center, x_ref=512.0, y_ref=512.0,
+                                       projection='gnomonic', scale=0.00994, pa=0.7)
+
+``dlon`` and ``dlat`` are astropy's spherical offsets
+(:meth:`~astropy.coordinates.SkyCoord.spherical_offsets_to`), which do not
+depend on any projection. They are **not** the same as ``x0``, ``y0``: the two
+differ at third order in the distance from the reference, by about 0.2 mas at
+5' and 46 mas at 30'. Compare RA and Dec, not offsets, across frames.
 
 Note that :func:`~flystar.analysis.query_gaia` contacts the live Gaia TAP
 service and the astroquery version pinned here exposes no timeout, so a slow
