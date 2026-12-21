@@ -34,8 +34,12 @@ def prepare(gaia, proj, **kw):
 def test_flat_legacy_bit_for_bit():
     """
     projection='flat_legacy' reproduces the outputs of the old
-    prepare_gaia_for_flystar and project_gaia exactly (snapshot taken before
-    the projection keyword was added; see generate_gaia_legacy_fixture.py).
+    prepare_gaia_for_flystar and project_gaia (snapshot taken before the
+    projection keyword was added; see generate_gaia_legacy_fixture.py).
+
+    Non-float columns must match exactly. Float columns must match to 1e-12
+    relative: the snapshot was made on macOS, and Linux's libm (cos, sqrt)
+    differs from it in the last bit, so a byte comparison fails there.
     """
     ref = np.load(LEGACY_FILE)
     new = legacy_outputs({'projection': 'flat_legacy'})
@@ -44,7 +48,20 @@ def test_flat_legacy_bit_for_bit():
     for key in ref.keys():
         assert new[key].dtype == ref[key].dtype, key
         assert new[key].shape == ref[key].shape, key
-        assert new[key].tobytes() == ref[key].tobytes(), key
+
+        # Strings and integers: byte for byte.
+        if ref[key].dtype.kind != 'f':
+            assert new[key].tobytes() == ref[key].tobytes(), key
+            continue
+
+        # Floats: last-bit differences only, scaled to the column so values
+        # near zero don't need a relative match. NaNs must sit in the same rows.
+        finite = np.isfinite(ref[key])
+        scale = np.abs(ref[key][finite]).max() if finite.any() else 0.0
+        np.testing.assert_allclose(new[key], ref[key], rtol=1e-12, atol=1e-12 * scale,
+                                   equal_nan=True, err_msg=key)
+
+    return None
 
 
 def test_center_input_forms():
