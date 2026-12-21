@@ -384,3 +384,12 @@ def test_chi2_scale_calibration_without_errors():
 
     assert np.isnan(robust_sigma([]))
     np.testing.assert_allclose(robust_sigma([1., 1., 1.]), 0.0)
+
+
+def test_match_list_inputs():
+    catalog = ([0., 2.], [0., 1.], [10., 11.])
+    idx1, idx2, dr, dm = match.match(*catalog, *catalog, dr_tol=0.1)
+    np.testing.assert_array_equal(idx1, [0, 1])
+    np.testing.assert_array_equal(idx2, idx1)
+    np.testing.assert_allclose(dr, 0)
+    np.testing.assert_allclose(dm, 0)

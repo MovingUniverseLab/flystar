@@ -921,12 +921,12 @@ def match(x1, y1, m1, x2, y2, m2, dr_tol, dm_tol=None, workers=1, verbose=True,
     else:
         name_opts = None
 
-    x1 = np.array(x1, copy=False)
-    y1 = np.array(y1, copy=False)
-    m1 = np.array(m1, copy=False)
-    x2 = np.array(x2, copy=False)
-    y2 = np.array(y2, copy=False)
-    m2 = np.array(m2, copy=False)
+    x1 = np.asarray(x1)
+    y1 = np.asarray(y1)
+    m1 = np.asarray(m1)
+    x2 = np.asarray(x2)
+    y2 = np.asarray(y2)
+    m2 = np.asarray(m2)
 
     for val, name in zip([x1, y1, m1, x2, y2, m2], ['x1', 'y1', 'm1', 'x2', 'y2', 'm2']):
         if not np.isfinite(val).any():
