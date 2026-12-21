@@ -1063,7 +1063,21 @@ class MosaicSelfRef(object):
             threshold, fitting runs serially instead -- Pool startup/IPC
             overhead isn't worth it for small workloads. See
             StarTable.fit_motion_models for details. By default 100_000.
+
+        Notes
+        -----
+        The fit calls ``gc.freeze()`` when it starts and ``gc.unfreeze()``
+        before it returns. Objects that already exist (imported modules, the
+        input starlists) are then skipped by the ``gc.collect()`` run after
+        each starlist, which otherwise walks every tracked object in the
+        process. A fit that raises leaves those objects frozen; call
+        ``gc.unfreeze()`` to release them.
         """
+        # Move every object that exists now (imported modules, input lists)
+        # out of the collector's reach, so the gc.collect() after each list
+        # only walks objects made during the fit. Undone before returning.
+        gc.freeze()
+
         # Setup save_path:
         if self.save_path:
             if not os.path.exists(os.path.dirname(self.save_path)):
@@ -1361,6 +1375,10 @@ class MosaicSelfRef(object):
             print('===================================')
             print('========== Done with fit ==========')
             print('===================================')
+
+        # Hand the objects frozen at the start back to the collector.
+        gc.unfreeze()
+
         return
 
     def _write_ref_table(self, save_path, prefix_name, suffix=''):
@@ -4849,7 +4867,21 @@ class MosaicToRef(MosaicSelfRef):
             fitting path before a multiprocessing Pool is used for fitting, even
             if processes > 1. See StarTable.fit_motion_models for details.
             By default 100_000.
+
+        Notes
+        -----
+        The fit calls ``gc.freeze()`` when it starts and ``gc.unfreeze()``
+        before it returns. Objects that already exist (imported modules, the
+        input starlists) are then skipped by the ``gc.collect()`` run after
+        each starlist, which otherwise walks every tracked object in the
+        process. A fit that raises leaves those objects frozen; call
+        ``gc.unfreeze()`` to release them.
         """
+        # Move every object that exists now (imported modules, input lists)
+        # out of the collector's reach, so the gc.collect() after each list
+        # only walks objects made during the fit. Undone before returning.
+        gc.freeze()
+
         # Create a log file of the parameters used in the fit.
         # Setup save_path:
         if self.save_path:
@@ -5149,6 +5181,10 @@ class MosaicToRef(MosaicSelfRef):
             print('===================================')
             print('========== Done with fit ==========')
             print('===================================')
+
+        # Hand the objects frozen at the start back to the collector.
+        gc.unfreeze()
+
         return
 
 def schedule_len(value):

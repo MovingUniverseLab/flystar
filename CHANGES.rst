@@ -143,6 +143,12 @@ Performance
   synthetic mosaics), unique names, and the new ``motion_model_from_ref``
   column. On synthetic data with known truth, the fix cuts the median
   velocity error by 3–11×.
+- ``fit`` now calls ``gc.freeze()`` when it starts and ``gc.unfreeze()``
+  before it returns, so the ``gc.collect()`` after each starlist skips the
+  objects that already existed, such as imported modules. Outputs are
+  unchanged. Runtime fell by 10–25% on the synthetic mosaics and 5–11% on
+  the Galactic Center AO and speckle run. A fit that raises leaves those
+  objects frozen until ``gc.unfreeze()`` is called.
 
 Bug fixes
 ---------

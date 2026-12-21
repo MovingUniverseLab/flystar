@@ -739,6 +739,63 @@ def test_bootstrap_with_fixed_t0(boot_epochs_min):
     return None
 
 
+@pytest.mark.parametrize('to_ref', [False, True])
+def test_fit_freezes_gc_only_while_it_runs(to_ref):
+    """
+    fit() freezes the objects that exist when it starts, so the gc.collect()
+    after each list skips them, and unfreezes them before it returns.
+    """
+    import gc
+
+    # Record the freeze count each time the fit hands back the table.
+    counts = []
+
+    def callback(tab, it):
+        counts.append(gc.get_freeze_count())
+        return None
+
+    if to_ref:
+        # MosaicToRef on the test data the bootstrap test uses.
+        ref = Table.read(f'{test_data_path}/ref_vel.lis', format='ascii')
+        lists = [starlists.StarList.from_table(Table.read(f'{test_data_path}/{name}.lis',
+                                                          format='ascii'))
+                 for name in ('E', 'F')]
+        msc = align.MosaicToRef(ref, lists, dr_tol=0.08, dm_tol=99,
+                                trans_class=transforms.PolyTransform,
+                                trans_args={'order': 1}, mag_trans=False,
+                                motion_models=['Fixed'], use_ref_new=False,
+                                update_ref_orig=False, init_guess_mode='name',
+                                iter_callback=callback, verbose=False)
+    else:
+        # MosaicSelfRef on three jittered copies of one synthetic field.
+        n = 30
+        rng = np.random.default_rng(4)
+        x0, y0 = rng.uniform(20, 180, (2, n))
+        names = [f's{i:03d}' for i in range(n)]
+        lists = []
+        for e in range(3):
+            sl = starlists.StarList(name=names, x=x0 + rng.normal(0, .01, n),
+                                    y=y0 + rng.normal(0, .01, n),
+                                    m=np.full(n, 15.0), xe=np.full(n, .01),
+                                    ye=np.full(n, .01), me=np.full(n, .01))
+            sl.meta['list_time'] = 2020.0 + e
+            lists.append(sl)
+        msc = align.MosaicSelfRef(lists, dr_tol=[8.0, 8.0], dm_tol=[3, 3],
+                                  outlier_tol=[None, None], motion_models=['Fixed'],
+                                  init_guess_mode='name', iter_callback=callback,
+                                  verbose=0)
+
+    # Nothing is frozen before or after; everything made before the fit is
+    # frozen while it runs.
+    gc.unfreeze()
+    msc.fit()
+    assert len(counts) > 0
+    assert all(c > 0 for c in counts)
+    assert gc.get_freeze_count() == 0
+
+    return None
+
+
 def test_boot_fixed_params_follow_the_bootstrapped_rows():
     """Per-star fixed parameters are cut to the rows the bootstrap keeps."""
     msc = align.MosaicSelfRef.__new__(align.MosaicSelfRef)
