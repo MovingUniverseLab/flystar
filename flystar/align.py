@@ -3759,7 +3759,7 @@ class MosaicSelfRef(object):
             starlist_T.transform_xy(trans)
         return {c: np.array(starlist_T[c], dtype=float) for c in cols}
 
-    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True):
+    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, verbose=True):
         """
         Function to calculate bootstrap errors for the transformations as well
         as the proper motions. For each iteration, this will:
@@ -3807,8 +3807,6 @@ class MosaicSelfRef(object):
             not separate processes. The random draws are made in the calling thread and summed in order,
             so the result does not depend on processes. It saves time mainly with calc_vel_in_bootstrap,
             where each thread holds its own copy of the transformed positions of every star in every list.
-        chunksize, mp_star_threshold : int, optional
-            Not used. Kept so that existing calls still work.
         verbose : boolean, optional
             Print verbose information or not, by default True
 
