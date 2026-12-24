@@ -49,6 +49,15 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   nearest candidate in position was also its nearest in magnitude, which in
   crowded fields discarded good matches and split one star into several
   reference rows. Pass ``matching='legacy'`` to reproduce earlier results.
+- ``calc_bootstrap_errors`` is faster, with the same errors for the same
+  ``seed``: it computes the reference positions once instead of in every
+  iteration, and transforms only the detections. ``processes``, which had
+  no effect here, now runs that many iterations at once, in threads; the result
+  does not depend on it. It helps with ``calc_vel_in_bootstrap=True``.
+- Removed ``chunksize`` and ``mp_star_threshold`` from ``fit``,
+  ``calc_bootstrap_errors`` and the other functions in ``align``. They had no
+  effect on alignment. ``StarTable.fit_motion_models`` still has them, for
+  ``bootstrap > 0``.
 - New option ``keep_ref_orig`` (``False``, ``'footprint'`` or ``True``):
   which reference rows survive the cleanup that removes rows with no
   detections. Before, every such row was removed, so a catalog star that a
