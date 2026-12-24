@@ -6,6 +6,8 @@ import pickle
 import warnings
 import datetime
 import functools
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import re
 import matplotlib.pyplot as plt
@@ -118,6 +120,28 @@ def _carry_alignment_columns(fit_method):
         return out
 
     return wrapper
+
+
+def _ordered_thread_map(fn, iterable, workers):
+    """
+    fn(item) for each item of iterable, in order, `workers` at a time.
+
+    Runs in threads: numpy releases the GIL in its array operations, the
+    threads share the arrays, and, unlike with processes, a script without an
+    ``if __name__ == '__main__'`` guard works on every platform. At most
+    2 * workers results wait to be used, so memory stays bounded.
+    """
+    if workers == 1:
+        yield from map(fn, iterable)
+        return
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        pending = deque()
+        for item in iterable:
+            pending.append(pool.submit(fn, item))
+            if len(pending) >= 2 * workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
 
 
 class MosaicSelfRef(object):
@@ -3639,7 +3663,105 @@ class MosaicSelfRef(object):
 
         return fixed_params
 
-    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True):
+    def _bootstrap_list_inputs(self, ref_table, idx_good, jj, t_epoch, processes=1, chunksize=None):
+        """
+        What calc_bootstrap_errors needs of list jj in every iteration.
+
+        Parameters
+        ----------
+        ref_table : StarTable
+            The rows of self.ref_table in the bootstrap (idx_good).
+        idx_good : numpy array, dtype=bool
+            Which rows of self.ref_table those are.
+        jj : int
+            The list.
+        t_epoch : float
+            Its time.
+        processes, chunksize : int, optional
+            Passed to get_ref_list_from_table.
+
+        Returns
+        -------
+        dict
+            'rows': the rows the list detects, and 'all': their original
+            values. 'good': the rows its transformation used, with 'list' and
+            'ref', their original and reference values (at t_epoch), and 'w',
+            their per-detection weights or None.
+        """
+        cols = ('x', 'y', 'm', 'xe', 'ye', 'me')
+        # As ndarrays: indexing and transforming Columns is much slower
+        orig = {c: np.array(ref_table[c + '_orig'][:, jj]) for c in cols}
+        name = np.asarray(ref_table['name'])
+        good = np.where((ref_table['used_in_trans'][:, jj] == True) & (~np.isnan(orig['x'])))[0]
+        rows = np.where(~(np.isnan(orig['x']) & np.isnan(orig['y']) & np.isnan(orig['m'])))[0]
+
+        ref_orig = self.get_ref_list_from_table(t_epoch, processes=processes, chunksize=chunksize)[idx_good]
+        assert np.all(np.asarray(ref_orig['name'])[good] == name[good])
+        w = None
+        if self.has_detection_weights and ('w' in ref_table.colnames):
+            w = np.asarray(ref_table['w'][good, jj], dtype=float)
+
+        return {'rows': rows, 'all': {'name': name[rows], **{c: orig[c][rows] for c in cols}},
+                'good': good, 'list': {'name': name[good], **{c: orig[c][good] for c in cols}},
+                'ref': {'name': name[good], **{c: np.array(ref_orig[c])[good] for c in cols}}, 'w': w}
+
+    def _bootstrap_transform_list(self, inputs, samp, jj, with_errors):
+        """
+        Refit list jj's transformation to one bootstrap sample and apply it.
+
+        Parameters
+        ----------
+        inputs : dict
+            _bootstrap_list_inputs' output for the list. Not modified.
+        samp : numpy array of int
+            The sample: positions in inputs['good'].
+        jj : int
+            The list.
+        with_errors : bool
+            Also transform xe, ye and me.
+
+        Returns
+        -------
+        dict
+            The transformed x, y, m (xe, ye, me) of the rows the list detects.
+        """
+        ref_boot = {c: v[samp] for c, v in inputs['ref'].items()}
+        list_boot = {c: v[samp] for c, v in inputs['list'].items()}
+
+        weight = None
+        if self.trans_weighting is not None:
+            # The weights need the list's errors in the reference frame's
+            # units: its final transformation is close enough for that
+            list_boot_T = StarList(**list_boot)
+            if self.mag_trans:
+                list_boot_T.transform_xym(self.trans_list[jj])
+            else:
+                list_boot_T.transform_xy(self.trans_list[jj])
+            weight = self.get_weights_for_lists(StarList(**ref_boot), list_boot_T)
+
+        # Per-detection weights, as in the fit (w == 0 detections are
+        # never used_in_trans, so they are not drawn).
+        if inputs['w'] is not None:
+            weight = self.apply_detection_weights(weight, inputs['w'][samp])
+
+        # Refit the transformation this epoch ended on, so with the arguments
+        # that produced it: the LAST iteration's, for THIS list.
+        trans = self.trans_class.derive_transform(list_boot['x'], list_boot['y'],
+                                                  ref_boot['x'], ref_boot['y'],
+                                                  **self.trans_args[-1][jj],
+                                                  m=list_boot['m'], mref=ref_boot['m'],
+                                                  weights=weight, mag_trans=self.mag_trans)
+
+        # Apply it to every star the list detects
+        cols = ('x', 'y', 'm', 'xe', 'ye', 'me') if with_errors else ('x', 'y', 'm')
+        starlist_T = StarList(**{c: inputs['all'][c] for c in ('name',) + cols})
+        if self.mag_trans:
+            starlist_T.transform_xym(trans)
+        else:
+            starlist_T.transform_xy(trans)
+        return {c: np.array(starlist_T[c], dtype=float) for c in cols}
+
+    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True, workers=1):
         """
         Function to calculate bootstrap errors for the transformations as well
         as the proper motions. For each iteration, this will:
@@ -3687,11 +3809,17 @@ class MosaicSelfRef(object):
             If True, save the starlist errors as xe_list, bootstrap errors as xe_boot, and their quad sum as xe (and likewise for ye and me). If False (default), leave the starlist errors in place as xe and bootstrap errors as xe_boot.
             By default False.
         processes : int, optional
-            Number of processes to use for parallel processing, maximum os.cpu_count(), by default 1 (no multiprocessing)
+            Number of processes for the per-star motion fits inside a draw (see mp_star_threshold),
+            by default 1 (no multiprocessing). Not used when workers > 1.
         chunksize : int, optional
             Chunk size for multiprocessing, by default None (auto)
         verbose : boolean, optional
             Print verbose information or not, by default True
+        workers : int, optional
+            Number of bootstrap iterations to run at the same time, in threads, by default 1. The random
+            draws are made in the calling thread and summed in order, so the result does not depend on
+            workers. With calc_vel_in_bootstrap, each worker holds its own copy of the transformed
+            positions of every star in every list.
 
         Returns
         -------
@@ -3707,6 +3835,8 @@ class MosaicSelfRef(object):
         """
         # First, assert than n_boot > 0
         assert n_boot > 0, f'{n_boot=} is not possive!'
+        if workers < 1:
+            raise ValueError(f'workers must be at least 1, got {workers!r}')
 
         ref_table = StarTable(self.ref_table, copy=True)
         n_epochs = len(ref_table['x'][0])
@@ -3722,14 +3852,6 @@ class MosaicSelfRef(object):
         else:
             idx_good = np.ones(len(ref_table), dtype=bool)
 
-        # Initialize sums for output
-        x_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        x2_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        y_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        y2_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        m_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        m2_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-
         # Set up motion model parameters
         if 'motion_model_used' in ref_table.keys():
             motion_model_list = np.unique(ref_table['motion_model_used']).tolist()
@@ -3742,13 +3864,6 @@ class MosaicSelfRef(object):
             motion_model_list.append('Fixed')
 
         motion_col_list = motion_model.motion_model_param_names(motion_model_list, with_errors=False, with_fixed=False)
-        if calc_vel_in_bootstrap:
-            motion_boot_sum = {}
-            motion2_boot_sum = {}
-            for col in motion_col_list:
-                motion_boot_sum[col] = np.zeros((len(ref_table['x'])))
-                motion2_boot_sum[col] = np.zeros((len(ref_table['x'])))
-
         all_mm_map = motion_model.motion_model_map()
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
         # Each draw needs as many distinct epochs as model selection does, so
@@ -3763,200 +3878,88 @@ class MosaicSelfRef(object):
         # differ by star (e.g. reference stars keep the reference list's t0).
         boot_fixed_params = self.boot_fixed_params(idx_good, t0_arr)
 
-        ### IF MEMORY PROBLEMS HERE:
-        ### DEFINE MEAN, STD VARIABLES AND BUILD THEM RATHER THAN SAVING FULL ARRAY
-        ### DECREASE PRECISION ON ARRAYS (32 bit instead of 64: dtype=np.float32)
-        ### AT SOME POINT, NEED TO CONVERT BACK (LOOK UP HOW TO DO THIS CAREFULLY)
-        rng = np.random.default_rng(seed)
-        for ii in tqdm(range(n_boot), desc='Bootstrap iterations', disable=not verbose):
-            # Recalculate transformations using bootstrap sample of
-            # reference stars. Use a loop for each epoch here, so we
-            # can handle case where different reference stars are used
-            # in different epochs
+        # Everything that is the same in every iteration, once per list
+        n_rows = len(ref_table)
+        boot_lists = [self._bootstrap_list_inputs(ref_table, idx_good, jj, t_arr[jj], processes, chunksize)
+                      for jj in range(n_epochs)]
 
-            # Initialize data arrays
-            x_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            y_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            m_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            xe_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            ye_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            me_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-
-            for jj in range(n_epochs):
-                # Extract bootstrap sample of matched reference stars for this epoch
-                good = np.where((ref_table['used_in_trans'][:,jj] == True) & (~np.isnan(ref_table['x_orig'][:,jj])))[0]
-                samp_idx = rng.choice(good, len(good), replace=True)
-
-                # Get reference star positions in particular epoch from ref_list.
-                t_epoch = t_arr[jj]
-                ref_orig = self.get_ref_list_from_table(t_epoch, processes=processes, chunksize=chunksize)[idx_good]
-
-                ## Get idx of reference stars in bootstrap sample in the ref_orig.
-                ## Then, use these to build reference starlist for the alignment
-                #idx_tmp = []
-                #for ff in range(len(samp_idx)):
-                #    name_tmp = ref_table['name'][idx_ref][samp_idx[ff]]
-                #    foo = np.where(ref_orig['name'] == name_tmp)[0][0]
-                #    idx_tmp.append(foo)
-
-                ref_boot = StarList(name=ref_orig['name'][samp_idx],
-                                       x=ref_orig['x'][samp_idx],
-                                       y=ref_orig['y'][samp_idx],
-                                       m=ref_orig['m'][samp_idx],
-                                       xe=ref_orig['xe'][samp_idx],
-                                       ye=ref_orig['ye'][samp_idx],
-                                       me=ref_orig['me'][samp_idx])
-
-                # Now build star list with original positions of the reference stars
-                # in the bootstrap sample
-                starlist_boot = StarList(name=ref_table['name'][samp_idx],
-                                         x=ref_table['x_orig'][:,jj][samp_idx],
-                                         y=ref_table['y_orig'][:,jj][samp_idx],
-                                         m=ref_table['m_orig'][:,jj][samp_idx],
-                                         xe=ref_table['xe_orig'][:,jj][samp_idx],
-                                         ye=ref_table['ye_orig'][:,jj][samp_idx],
-                                         me=ref_table['me_orig'][:,jj][samp_idx])
-
-                # Sanity check: makes sure names match between ref_boot and starlist_boot,
-                # since they need to line up
-                assert np.all(ref_boot['name'] == starlist_boot['name'])
-
-                # Calculate weights based on weights keyword. If weights desired, will need to
-                # make starlist objects for this
-                if self.trans_weighting is not None:
-                    # In order for weights calculation to work, we need to apply a transformation
-                    # to the star_list_T so it is in the same units as ref_boot. So, we'll apply
-                    # the final transformation for the epoch to get close enough for the
-                    # purposes of the bootstrap calculation
-                    starlist_boot_T = StarList(starlist_boot, copy=True)
-                    if self.mag_trans:
-                        starlist_boot_T.transform_xym(self.trans_list[jj])
-                    else:
-                        starlist_boot_T.transform_xy(self.trans_list[jj])
-
-                    weight = self.get_weights_for_lists(ref_boot, starlist_boot_T)
-                else:
-                    weight = None
-
-                # Per-detection weights, as in the fit (w == 0 detections are
-                # never used_in_trans, so they are not drawn).
-                if self.has_detection_weights and ('w' in ref_table.colnames):
-                    weight = self.apply_detection_weights(
-                        weight, np.asarray(ref_table['w'][samp_idx, jj], dtype=float))
-
-                # Recalculate transformation
-                # The bootstrap re-derives the transformation this epoch actually
-                # ended on -- self.trans_list[jj], applied just above for the
-                # weights -- so it has to use the arguments that produced it:
-                # the LAST iteration's, for THIS list. It used to read
-                # trans_args[0], which on a rising-order schedule bootstrapped a
-                # lower order than the fit it was quoting errors for (pass 3
-                # here runs order 2 then 3, so the errors came from an order-2
-                # refit). Splatting the whole dict rather than pulling 'order'
-                # out also carries any other transformation argument across.
-                trans = self.trans_class.derive_transform(starlist_boot['x'], starlist_boot['y'],
-                                                                   ref_boot['x'], ref_boot['y'],
-                                                                   **self.trans_args[-1][jj],
-                                                                   m=starlist_boot['m'], mref=ref_boot['m'],
-                                                                   weights=weight, mag_trans=self.mag_trans)
-                #print(jj)
-
-                # Apply transformation to *all* orig positions in this epoch. Need to make a new
-                # FLYSTAR starlist object with the original positions for this. We don't
-                # use the original starlist itself (i.e. self.star_lists[jj])
-                # because we want to preserve the matched order of ref_table
-                starlist = StarList(name=ref_table['name'], x=ref_table['x_orig'][:,jj],
-                                               y=ref_table['y_orig'][:,jj],
-                                               m=ref_table['m_orig'][:,jj],
-                                               xe=ref_table['xe_orig'][:,jj],
-                                               ye=ref_table['ye_orig'][:,jj],
-                                               me=ref_table['me_orig'][:,jj])
-                starlist_T = StarList(starlist, copy=True)
-                if self.mag_trans:
-                    starlist_T.transform_xym(trans)
-                else:
-                    starlist_T.transform_xy(trans)
-
-                # Add output to pos arrays
-                x_trans_arr[:,jj] = starlist_T['x']
-                y_trans_arr[:,jj] = starlist_T['y']
-                m_trans_arr[:,jj] = starlist_T['m']
-                xe_trans_arr[:,jj] = starlist_T['xe']
-                ye_trans_arr[:,jj] = starlist_T['ye']
-                me_trans_arr[:,jj] = starlist_T['me']
-
-            # Sum each value as its difference from the first iteration's.
-            # Summing the raw values (positions up to hundreds of arcsec) and
-            # their squares leaves the variance -- often ~1e-14 -- to
-            # cancellation between two nearly equal sums, which rounds a small
-            # spread to 0, or below 0 and so to a NaN error.
-            if ii == 0:
-                x_shift, y_shift, m_shift = x_trans_arr.copy(), y_trans_arr.copy(), m_trans_arr.copy()
-            x_boot_sum += x_trans_arr - x_shift
-            x2_boot_sum += (x_trans_arr - x_shift)**2
-            y_boot_sum += y_trans_arr - y_shift
-            y2_boot_sum += (y_trans_arr - y_shift)**2
-            if self.mag_trans:
-                m_boot_sum += m_trans_arr - m_shift
-                m2_boot_sum += (m_trans_arr - m_shift)**2
-
-            # t2 = time.time()
-            #print('=================================================')
-            #print('Time to do {0} epochs: {1}s'.format(n_epochs,  t2-t1))
-            #print('=================================================')
-
-            # Finally, calculate proper motions for this bootstrap iteration
-            # for each star, if desired. Draw a full-sample bootstrap over the epochs
-            # for each star, and then run it through the startable fit_velocities machinery
-            if calc_vel_in_bootstrap:
-                boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
-                while len(np.unique(boot_idx)) < min(motion_boot_min_epochs, n_epochs):
+        def draws():
+            """The random draws of each iteration: the reference stars of each list, then the epochs."""
+            rng = np.random.default_rng(seed)
+            for _ in range(n_boot):
+                samples = [rng.choice(len(inp['good']), len(inp['good']), replace=True) for inp in boot_lists]
+                boot_idx = None
+                if calc_vel_in_bootstrap:
                     boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
-                t_boot = t_arr[boot_idx]
+                    while len(np.unique(boot_idx)) < min(motion_boot_min_epochs, n_epochs):
+                        boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
+                yield samples, boot_idx
 
-                star_table = StarTable(name=ref_table['name'],
-                                        x=x_trans_arr[:,boot_idx],
-                                        y=y_trans_arr[:,boot_idx],
-                                        m=m_trans_arr[:,boot_idx],
-                                        xe=xe_trans_arr[:,boot_idx],
-                                        ye=ye_trans_arr[:,boot_idx],
-                                        me=me_trans_arr[:,boot_idx],
-                                        t=np.tile(t_boot, (len(ref_table),1)))
-                if 'motion_model_used' in ref_table.columns:
-                    star_table['motion_model_input'] = ref_table['motion_model_used']
+        def run_draw(draw):
+            """
+            One iteration: the transformed detections, {'x', 'y', 'm'} with the lists one after another,
+            and the motion parameters fit to them (None without calc_vel_in_bootstrap).
+            """
+            samples, boot_idx = draw
+            out = [self._bootstrap_transform_list(inp, samp, jj, calc_vel_in_bootstrap)
+                   for jj, (inp, samp) in enumerate(zip(boot_lists, samples))]
+            positions = {c: np.concatenate([o[c] for o in out]) for c in ('x', 'y', 'm')}
+            if not calc_vel_in_bootstrap:
+                return positions, None
 
-                # The final choice (motion_model_used) is the ceiling; no
-                # models are compared, and the same gates apply.
-                star_table.fit_motion_models(
-                    motion_models=self.motion_models,
-                    fixed_params_dict=boot_fixed_params,
-                    weighting=self.vel_weighting,
-                    absolute_sigma=self.absolute_sigma,
-                    processes=processes,
-                    chunksize=chunksize,
-                    mp_star_threshold=mp_star_threshold,
-                    verbose=False,
-                    min_epochs=getattr(self, 'min_epochs', None),
-                    min_baseline=getattr(self, 'min_baseline', None)
-                )
+            # Calculate proper motions for this iteration: a full-size bootstrap
+            # sample over the epochs, run through the StarTable motion fits
+            columns = {}
+            for c in ('x', 'y', 'm', 'xe', 'ye', 'me'):
+                columns[c] = np.full((n_rows, n_epochs), np.nan)
+                for kk, jj in enumerate(boot_idx):
+                    columns[c][boot_lists[jj]['rows'], kk] = out[jj][c]
+            star_table = StarTable(name=ref_table['name'], t=np.tile(t_arr[boot_idx], (n_rows, 1)), **columns)
+            if 'motion_model_used' in ref_table.columns:
+                star_table['motion_model_input'] = ref_table['motion_model_used']
 
-                # Save proper motion fit results to output arrays, as
-                # differences from the first iteration's (see above)
-                if ii == 0:
-                    motion_shift = {col: np.array(star_table[col], dtype=float) for col in motion_col_list}
-                for col in motion_col_list:
-                    d = np.asarray(star_table[col], dtype=float) - motion_shift[col]
-                    motion_boot_sum[col] += d
-                    motion2_boot_sum[col] += d**2
+            # The final choice (motion_model_used) is the ceiling; no
+            # models are compared, and the same gates apply.
+            star_table.fit_motion_models(
+                motion_models=self.motion_models,
+                fixed_params_dict=dict(boot_fixed_params),
+                weighting=self.vel_weighting,
+                absolute_sigma=self.absolute_sigma,
+                processes=processes if workers == 1 else 1,
+                chunksize=chunksize,
+                mp_star_threshold=mp_star_threshold,
+                verbose=False,
+                min_epochs=getattr(self, 'min_epochs', None),
+                min_baseline=getattr(self, 'min_baseline', None)
+            )
 
-                # Quick check to make sure bootstrap calc was valid: output t0 should be
-                # same as input t0_arr, since we used fixed_t0 option
-                np.testing.assert_array_equal(star_table['t0'], t0_arr)
+            # Quick check to make sure bootstrap calc was valid: output t0 should be
+            # same as input t0_arr, since we used fixed_t0 option
+            np.testing.assert_array_equal(star_table['t0'], t0_arr)
+            return positions, {col: np.array(star_table[col], dtype=float) for col in motion_col_list}
 
-                #t3 = time.time()
-                #print('=================================================')
-                #print('Time to calc proper motions: {0}s'.format(t3-t2))
-                #print('=================================================')
+        # Sum each value as its difference from the first iteration's.
+        # Summing the raw values (positions up to hundreds of arcsec) and
+        # their squares leaves the variance -- often ~1e-14 -- to
+        # cancellation between two nearly equal sums, which rounds a small
+        # spread to 0, or below 0 and so to a NaN error.
+        first, sums = {}, {}
+
+        def add(group, values):
+            for c, v in values.items():
+                key = (group, c)
+                if key not in first:
+                    first[key] = v
+                    sums[key] = [np.zeros(v.shape), np.zeros(v.shape)]
+                d = v - first[key]
+                sums[key][0] += d
+                sums[key][1] += d**2
+
+        for positions, motions in tqdm(_ordered_thread_map(run_draw, draws(), workers), total=n_boot,
+                                       desc='Bootstrap iterations', disable=not verbose):
+            add('pos', positions)
+            if motions is not None:
+                add('motion', motions)
 
         # Calculate the bootstrap error values: the standard deviation over the
         # iterations, from the sums of the differences. Clip the variance at 0
@@ -3964,14 +3967,21 @@ class MosaicSelfRef(object):
         def boot_std(s, s2):
             return np.sqrt(np.clip(s2/n_boot - (s/n_boot)**2, 0, None))
 
-        x_err_b = boot_std(x_boot_sum, x2_boot_sum)
-        y_err_b = boot_std(y_boot_sum, y2_boot_sum)
-        m_err_b = boot_std(m_boot_sum, m2_boot_sum)
+        # Back to one column per list, NaN where a star is not detected
+        ends = np.cumsum([len(inp['rows']) for inp in boot_lists])
+        pos_err = {}
+        for c in ('x', 'y', 'm'):
+            if c == 'm' and not self.mag_trans:
+                pos_err[c] = np.zeros((n_rows, n_epochs))
+                continue
+            pos_err[c] = np.full((n_rows, n_epochs), np.nan)
+            for jj, err in enumerate(np.split(boot_std(*sums['pos', c]), ends[:-1])):
+                pos_err[c][boot_lists[jj]['rows'], jj] = err
 
         motion_data_err = {}
         if calc_vel_in_bootstrap:
             for col in motion_col_list:
-                motion_data_err[col] = boot_std(motion_boot_sum[col], motion2_boot_sum[col])
+                motion_data_err[col] = boot_std(*sums['motion', col])
         else:
             for col in motion_col_list:
                 motion_data_err[col] = np.nan
@@ -3979,7 +3989,7 @@ class MosaicSelfRef(object):
         # Add summary statistics to *original* ref_table, i.e. ref_table
         # hanging off of mosaic object.
         col_heads_2D = ['xe_boot', 'ye_boot', 'me_boot']
-        data_dict = {'xe_boot': x_err_b, 'ye_boot': y_err_b, 'me_boot': m_err_b}
+        data_dict = {'xe_boot': pos_err['x'], 'ye_boot': pos_err['y'], 'me_boot': pos_err['m']}
         for col in motion_col_list:
             data_dict[col+'_err_boot'] = motion_data_err[col]
 
