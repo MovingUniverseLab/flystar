@@ -122,23 +122,23 @@ def _carry_alignment_columns(fit_method):
     return wrapper
 
 
-def _ordered_thread_map(fn, iterable, workers):
+def _ordered_thread_map(fn, iterable, n_threads):
     """
-    fn(item) for each item of iterable, in order, `workers` at a time.
+    fn(item) for each item of iterable, in order, `n_threads` at a time.
 
     Runs in threads: numpy releases the GIL in its array operations, the
     threads share the arrays, and, unlike with processes, a script without an
     ``if __name__ == '__main__'`` guard works on every platform. At most
-    2 * workers results wait to be used, so memory stays bounded.
+    2 * n_threads results wait to be used, so memory stays bounded.
     """
-    if workers == 1:
+    if n_threads == 1:
         yield from map(fn, iterable)
         return
-    with ThreadPoolExecutor(max_workers=workers) as pool:
+    with ThreadPoolExecutor(max_workers=n_threads) as pool:
         pending = deque()
         for item in iterable:
             pending.append(pool.submit(fn, item))
-            if len(pending) >= 2 * workers:
+            if len(pending) >= 2 * n_threads:
                 yield pending.popleft().result()
         while pending:
             yield pending.popleft().result()
@@ -3663,7 +3663,7 @@ class MosaicSelfRef(object):
 
         return fixed_params
 
-    def _bootstrap_list_inputs(self, ref_table, idx_good, jj, t_epoch, processes=1, chunksize=None):
+    def _bootstrap_list_inputs(self, ref_table, idx_good, jj, t_epoch):
         """
         What calc_bootstrap_errors needs of list jj in every iteration.
 
@@ -3677,8 +3677,6 @@ class MosaicSelfRef(object):
             The list.
         t_epoch : float
             Its time.
-        processes, chunksize : int, optional
-            Passed to get_ref_list_from_table.
 
         Returns
         -------
@@ -3695,7 +3693,7 @@ class MosaicSelfRef(object):
         good = np.where((ref_table['used_in_trans'][:, jj] == True) & (~np.isnan(orig['x'])))[0]
         rows = np.where(~(np.isnan(orig['x']) & np.isnan(orig['y']) & np.isnan(orig['m'])))[0]
 
-        ref_orig = self.get_ref_list_from_table(t_epoch, processes=processes, chunksize=chunksize)[idx_good]
+        ref_orig = self.get_ref_list_from_table(t_epoch)[idx_good]
         assert np.all(np.asarray(ref_orig['name'])[good] == name[good])
         w = None
         if self.has_detection_weights and ('w' in ref_table.colnames):
@@ -3761,7 +3759,7 @@ class MosaicSelfRef(object):
             starlist_T.transform_xy(trans)
         return {c: np.array(starlist_T[c], dtype=float) for c in cols}
 
-    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True, workers=1):
+    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True):
         """
         Function to calculate bootstrap errors for the transformations as well
         as the proper motions. For each iteration, this will:
@@ -3791,10 +3789,6 @@ class MosaicSelfRef(object):
             (e.g., not for each iteration of the starlist for matching), by default 100
         seed : int, optional
             Random seed for reproducible bootstrap results, by default None.
-        mp_star_threshold : int, optional
-            Minimum number of stars needing the per-star fitting path before a
-            multiprocessing Pool is used, even when processes > 1. See
-            :meth:`fit`, by default 100_000.
         boot_epochs_min : int, optional
             In order to be included in bootstrap analysis, non-reference stars must be detected in
             at least boot_epochs_min epochs. If boot_epochs_min = -1, then all stars will
@@ -3809,17 +3803,14 @@ class MosaicSelfRef(object):
             If True, save the starlist errors as xe_list, bootstrap errors as xe_boot, and their quad sum as xe (and likewise for ye and me). If False (default), leave the starlist errors in place as xe and bootstrap errors as xe_boot.
             By default False.
         processes : int, optional
-            Number of processes for the per-star motion fits inside a draw (see mp_star_threshold),
-            by default 1 (no multiprocessing). Not used when workers > 1.
-        chunksize : int, optional
-            Chunk size for multiprocessing, by default None (auto)
+            Number of bootstrap iterations to run at the same time, by default 1. They run in threads,
+            not separate processes. The random draws are made in the calling thread and summed in order,
+            so the result does not depend on processes. It saves time mainly with calc_vel_in_bootstrap,
+            where each thread holds its own copy of the transformed positions of every star in every list.
+        chunksize, mp_star_threshold : int, optional
+            Not used. Kept so that existing calls still work.
         verbose : boolean, optional
             Print verbose information or not, by default True
-        workers : int, optional
-            Number of bootstrap iterations to run at the same time, in threads, by default 1. The random
-            draws are made in the calling thread and summed in order, so the result does not depend on
-            workers. With calc_vel_in_bootstrap, each worker holds its own copy of the transformed
-            positions of every star in every list.
 
         Returns
         -------
@@ -3835,8 +3826,8 @@ class MosaicSelfRef(object):
         """
         # First, assert than n_boot > 0
         assert n_boot > 0, f'{n_boot=} is not possive!'
-        if workers < 1:
-            raise ValueError(f'workers must be at least 1, got {workers!r}')
+        if processes < 1:
+            raise ValueError(f'processes must be at least 1, got {processes!r}')
 
         ref_table = StarTable(self.ref_table, copy=True)
         n_epochs = len(ref_table['x'][0])
@@ -3880,7 +3871,7 @@ class MosaicSelfRef(object):
 
         # Everything that is the same in every iteration, once per list
         n_rows = len(ref_table)
-        boot_lists = [self._bootstrap_list_inputs(ref_table, idx_good, jj, t_arr[jj], processes, chunksize)
+        boot_lists = [self._bootstrap_list_inputs(ref_table, idx_good, jj, t_arr[jj])
                       for jj in range(n_epochs)]
 
         def draws():
@@ -3925,9 +3916,6 @@ class MosaicSelfRef(object):
                 fixed_params_dict=dict(boot_fixed_params),
                 weighting=self.vel_weighting,
                 absolute_sigma=self.absolute_sigma,
-                processes=processes if workers == 1 else 1,
-                chunksize=chunksize,
-                mp_star_threshold=mp_star_threshold,
                 verbose=False,
                 min_epochs=getattr(self, 'min_epochs', None),
                 min_baseline=getattr(self, 'min_baseline', None)
@@ -3955,7 +3943,7 @@ class MosaicSelfRef(object):
                 sums[key][0] += d
                 sums[key][1] += d**2
 
-        for positions, motions in tqdm(_ordered_thread_map(run_draw, draws(), workers), total=n_boot,
+        for positions, motions in tqdm(_ordered_thread_map(run_draw, draws(), processes), total=n_boot,
                                        desc='Bootstrap iterations', disable=not verbose):
             add('pos', positions)
             if motions is not None:

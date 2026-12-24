@@ -707,8 +707,8 @@ def test_bootstrap_errors_far_from_origin():
     return
 
 @pytest.mark.parametrize('calc_vel', [False, True])
-def test_bootstrap_does_not_depend_on_workers(calc_vel):
-    """The same seed gives identical bootstrap errors with one worker and with several."""
+def test_bootstrap_does_not_depend_on_processes(calc_vel):
+    """The same seed gives identical bootstrap errors whatever processes is."""
     ref = Table.read(f'{test_data_path}/ref_vel.lis', format='ascii')
     lists = [starlists.StarList.from_table(Table.read(f'{test_data_path}/{name}.lis', format='ascii'))
              for name in ('E', 'F')]
@@ -719,17 +719,17 @@ def test_bootstrap_does_not_depend_on_workers(calc_vel):
     msc.fit()
 
     tables = []
-    for workers in (1, 3):
+    for processes in (1, 3):
         m = copy.deepcopy(msc)
-        m.calc_bootstrap_errors(n_boot=10, seed=42, calc_vel_in_bootstrap=calc_vel, workers=workers, verbose=False)
+        m.calc_bootstrap_errors(n_boot=10, seed=42, calc_vel_in_bootstrap=calc_vel, processes=processes, verbose=False)
         tables.append(m.ref_table)
     cols = [c for c in tables[0].colnames if c.endswith('_boot')]
     assert 'xe_boot' in cols and np.any(np.asarray(tables[0]['xe_boot']) > 0)
     for col in cols:
         np.testing.assert_array_equal(np.asarray(tables[0][col]), np.asarray(tables[1][col]), err_msg=col)
 
-    with pytest.raises(ValueError, match='workers'):
-        msc.calc_bootstrap_errors(n_boot=2, workers=0, verbose=False)
+    with pytest.raises(ValueError, match='processes'):
+        msc.calc_bootstrap_errors(n_boot=2, processes=0, verbose=False)
 
     return
 
