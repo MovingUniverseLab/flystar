@@ -1044,7 +1044,7 @@ class MosaicSelfRef(object):
 
 
     @_carry_alignment_columns
-    def fit(self, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
+    def fit(self, processes=1, match_workers=1):
         """
         Using the current parameter settings, match and transform all the lists
         to a reference position. Note in the first pass, the reference position
@@ -1068,8 +1068,6 @@ class MosaicSelfRef(object):
         ----------
         processes : int, optional
             Number of processes to use for parallel processing, maximum os.cpu_count(), by default 1 (no multiprocessing)
-        chunksize : int, optional
-            Chunk size for multiprocessing, by default None (auto)
         match_workers : int, optional
             Number of worker threads scipy uses for the KDTree neighbor search inside
             match.match(). Default is 1 (single-threaded), which is the safe choice on
@@ -1079,14 +1077,6 @@ class MosaicSelfRef(object):
             returned per query point are identical, order included, regardless of thread
             count), or to a specific positive integer to cap the thread count on a shared
             machine.
-        mp_star_threshold : int, optional
-            Minimum number of stars needing the per-star motion-model fitting
-            path before a multiprocessing Pool is used for fitting, even if
-            processes > 1. A star needs that path only when bootstrap > 0
-            (bootstrap resampling isn't vectorized across stars). Below this
-            threshold, fitting runs serially instead -- Pool startup/IPC
-            overhead isn't worth it for small workloads. See
-            StarTable.fit_motion_models for details. By default 100_000.
 
         Notes
         -----
@@ -1211,9 +1201,7 @@ class MosaicSelfRef(object):
                 self.trans_args[nn],
                 nn,
                 processes=processes,
-                chunksize=chunksize,
-                match_workers=match_workers,
-                mp_star_threshold=mp_star_threshold
+                match_workers=match_workers
             )
             # Clean up the reference table: count detections and drop the
             # rows with none (see keep_ref_orig).
@@ -1239,8 +1227,7 @@ class MosaicSelfRef(object):
         self.match_lists(self.dr_tol[-1], self.dm_tol[-1], workers=match_workers)
         # Hard-coded not to keep ref values for MosaicSelfRef. The final pass
         # is always a selection point.
-        self.update_ref_table_aggregates(processes=processes, chunksize=chunksize,
-                                         mp_star_threshold=mp_star_threshold,
+        self.update_ref_table_aggregates(processes=processes,
                                          selection_point=True)
 
         ##########
@@ -1428,7 +1415,7 @@ class MosaicSelfRef(object):
             with open(os.path.join(save_path, f'{prefix_name}_ref_table{suffix}.pkl'), 'wb') as file:
                 pickle.dump(self.ref_table, file)
 
-    def match_and_transform(self, ref_mag_lim, dr_tol, dm_tol, outlier_tol, trans_args, nn=None, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
+    def match_and_transform(self, ref_mag_lim, dr_tol, dm_tol, outlier_tol, trans_args, nn=None, processes=1, match_workers=1):
         """
         Given some reference list of positions, loop through all the starlists
         transform and match them.
@@ -1464,14 +1451,9 @@ class MosaicSelfRef(object):
             by default None.
         processes : int, optional
             Number of processes for the motion-model fitting, by default 1.
-        chunksize : int, optional
-            Chunk size for that multiprocessing, by default None (auto).
         match_workers : int, optional
             Worker threads for the KDTree neighbour search in match.match().
             See :meth:`fit`, by default 1.
-        mp_star_threshold : int, optional
-            Minimum number of stars before a multiprocessing Pool is used for
-            fitting. See :meth:`fit`, by default 100_000.
 
         Returns
         -------
@@ -1510,7 +1492,7 @@ class MosaicSelfRef(object):
             star_list = self.star_lists[ii]
 
             list_epoch = star_list.meta['list_time']
-            ref_list = self.get_ref_list_from_table(list_epoch, processes=processes, chunksize=chunksize)
+            ref_list = self.get_ref_list_from_table(list_epoch, processes=processes)
 
             trans = self.trans_list[ii]
 
@@ -1820,8 +1802,6 @@ class MosaicSelfRef(object):
                             == 'iteration')
             selection_point = is_last and at_iteration
             self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes,
-                                             chunksize=chunksize,
-                                             mp_star_threshold=mp_star_threshold,
                                              selection_point=selection_point)
 
             # Update ref list polygon
@@ -2961,7 +2941,7 @@ class MosaicSelfRef(object):
         return idx_lis_new, idx_ref_new
 
     def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None,
-                                    processes=1, chunksize=None, mp_star_threshold=100_000,
+                                    processes=1,
                                     demote_held=None, selection_point=False):
         """        Average positions or fit velocities.
         Average magnitudes.
@@ -2983,12 +2963,6 @@ class MosaicSelfRef(object):
         processes : int, optional
             Number of processes used to fit the motion models, by default 1
             (no multiprocessing).
-        chunksize : int, optional
-            Chunk size for that multiprocessing, by default None (auto).
-        mp_star_threshold : int, optional
-            Minimum number of stars needing the per-star fitting path before
-            a multiprocessing Pool is used, even when processes > 1. See
-            :meth:`fit`, by default 100_000.
         demote_held : array-like of bool, shape = [len(self.ref_table)], optional
             Rows whose requested model is demoted when they have too few
             epochs for it, even if the model's ``demote`` setting would hold
@@ -3205,8 +3179,6 @@ class MosaicSelfRef(object):
                 bootstrap=n_boot,
                 seed=seed,
                 processes=processes,
-                chunksize=chunksize,
-                mp_star_threshold=mp_star_threshold,
                 verbose=self.verbose,
                 demote_held=demote_held,
                 min_epochs=getattr(self, 'min_epochs', None),
@@ -3232,14 +3204,14 @@ class MosaicSelfRef(object):
         if (fit_star_idxs is not None) and mm_cols_exist:
             # As above: only re-classify the rows that changed this round.
             motion_model_used_new, n_params_new = determine_motion_models(
-                self.ref_table[fit_star_idxs], self.motion_models, self.fixed_params_dict, processes, chunksize, self.verbose > 0
+                self.ref_table[fit_star_idxs], self.motion_models, self.fixed_params_dict, processes, self.verbose > 0
             )
             motion_model_used = np.array(self.ref_table['motion_model_used'], dtype=object)
             n_params = np.array(self.ref_table['n_params'])
             motion_model_used[fit_star_idxs] = motion_model_used_new
             n_params[fit_star_idxs] = n_params_new
         else:
-            motion_model_used, n_params = determine_motion_models(self.ref_table, self.motion_models, self.fixed_params_dict, processes, chunksize, self.verbose > 0)
+            motion_model_used, n_params = determine_motion_models(self.ref_table, self.motion_models, self.fixed_params_dict, processes, self.verbose > 0)
 
         # Assign the determined motion models
         self.ref_table['motion_model_used'] = Column(motion_model_used, name='motion_model_used',
@@ -3500,7 +3472,7 @@ class MosaicSelfRef(object):
 
         return None
 
-    def get_ref_list_from_table(self, epoch, processes=1, chunksize=None):
+    def get_ref_list_from_table(self, epoch, processes=1):
         """
         Convert the averaged quantites in self.ref_table into a StarList object
         appropriate for the specified epoch.
@@ -3524,8 +3496,6 @@ class MosaicSelfRef(object):
         processes : int, optional
             Number of processes used if the motion models still need to be
             determined, by default 1.
-        chunksize : int, optional
-            Chunk size for that multiprocessing, by default None (auto).
 
         Returns
         -------
@@ -3545,7 +3515,7 @@ class MosaicSelfRef(object):
             # catalog vx/vy as 'Fixed' -- a row holding Linear parameters while
             # claiming to be Fixed, with n_params=1. Rows that later get fit are
             # re-classified against self.motion_models after the fit.
-            motion_model_used, n_params = determine_motion_models(self.ref_table, None, self.fixed_params_dict, processes, chunksize, self.verbose > 0)
+            motion_model_used, n_params = determine_motion_models(self.ref_table, None, self.fixed_params_dict, processes, self.verbose > 0)
             self.ref_table['motion_model_used'] = Column(motion_model_used, name='motion_model_used',
                                                      dtype=f'U{startables._MOTION_MODEL_NAME_WIDTH}')
             self.ref_table['n_params'] = Column(n_params, name='n_params', dtype=int)
@@ -4825,7 +4795,7 @@ class MosaicToRef(MosaicSelfRef):
         self.ref_mag_lim = [resolve(lim) for lim in schedule]
 
     @_carry_alignment_columns
-    def fit(self, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
+    def fit(self, processes=1, match_workers=1):
         """
         Using the current parameter settings, match and transform all the lists
         to a reference position. Note in the first pass, the reference position
@@ -4849,8 +4819,6 @@ class MosaicToRef(MosaicSelfRef):
         ----------
         processes : int, optional
             Number of processes to use for parallel processing, maximum os.cpu_count(), by default 1 (no multiprocessing)
-        chunksize : int, optional
-            Chunk size for multiprocessing, by default None (auto)
         match_workers : int, optional
             Number of worker threads scipy uses for the KDTree neighbor search inside
             match.match(). Default is 1 (single-threaded), which is the safe choice on
@@ -4858,11 +4826,6 @@ class MosaicToRef(MosaicSelfRef):
             users' jobs. Set to -1 to use all available CPU cores (measurably faster on
             large starlists, with no change in matching results). See MosaicSelfRef.fit
             for details.
-        mp_star_threshold : int, optional
-            Minimum number of stars actually requiring the per-star motion-model
-            fitting path before a multiprocessing Pool is used for fitting, even
-            if processes > 1. See StarTable.fit_motion_models for details.
-            By default 100_000.
 
         Notes
         -----
@@ -4981,9 +4944,7 @@ class MosaicToRef(MosaicSelfRef):
                 self.trans_args[nn],
                 nn,
                 processes=processes,
-                chunksize=chunksize,
-                match_workers=match_workers,
-                mp_star_threshold=mp_star_threshold
+                match_workers=match_workers
             )
 
             # Clean up the reference table: count detections and drop the
@@ -5019,8 +4980,6 @@ class MosaicToRef(MosaicSelfRef):
             keep_orig = self.ref_table['ref_orig']
             demote_held = None
         self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes,
-                                         chunksize=chunksize,
-                                         mp_star_threshold=mp_star_threshold,
                                          demote_held=demote_held, selection_point=True)
 
         ##########
@@ -5315,14 +5274,14 @@ def get_predicted_positions(t, startable, motion_models=None, fixed_params_dict=
                              return_errors=return_errors)
 
 
-def determine_motion_models(startable, motion_models=None, fixed_params_dict=None, processes=1, chunksize=None, verbose=True):
+def determine_motion_models(startable, motion_models=None, fixed_params_dict=None, processes=1, verbose=True):
     """Determine, per star, which motion model to use.
 
     Thin wrapper kept for backward compatibility -- the implementation lives in
     motion_model.determine_motion_models, so that startables (which align
     imports) can use it too. See there for the precedence rules.
 
-    The `processes`/`chunksize` arguments are unused; the implementation is
+    The `processes` and `verbose` arguments are unused; the implementation is
     vectorized. They are accepted so existing calls keep working.
 
     Parameters
@@ -5337,8 +5296,6 @@ def determine_motion_models(startable, motion_models=None, fixed_params_dict=Non
         the table, by default None.
     processes : int, optional
         Unused; accepted for backward compatibility, by default 1.
-    chunksize : int, optional
-        Unused; accepted for backward compatibility, by default None.
     verbose : bool, optional
         Unused; accepted for backward compatibility, by default True.
 
