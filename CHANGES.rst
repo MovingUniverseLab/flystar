@@ -162,6 +162,16 @@ Performance
 Bug fixes
 ---------
 
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` now gives
+  errors for the orbital elements of ``Orbit`` stars. They were all NaN,
+  because the fits did not get the starting elements. If an orbit fit fails in
+  any iteration, that star's errors are NaN.
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
+  fails with ``KeyError`` when an iteration leaves no star with one of the
+  motion models (e.g. ``'pi'`` with few ``Parallax`` stars). A star that loses
+  its model in any iteration gets NaN errors, as before.
+- ``fit`` no longer fails with ``ValueError`` when a new star is added to the
+  reference table after an ``Orbit`` star has been fit.
 - ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
   fails with ``UnboundLocalError`` when the run's ``fixed_params_dict`` holds
   ``'t0'``. Each draw now holds t0 at the star's output ``t0`` in every case.

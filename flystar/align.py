@@ -3777,6 +3777,7 @@ class MosaicSelfRef(object):
             not separate processes. The random draws are made in the calling thread and summed in order,
             so the result does not depend on processes. It saves time mainly with calc_vel_in_bootstrap,
             where each thread holds its own copy of the transformed positions of every star in every list.
+            It does not speed up Orbit fits, which are solved one star at a time.
         verbose : boolean, optional
             Print verbose information or not, by default True
 
@@ -3790,7 +3791,8 @@ class MosaicSelfRef(object):
         If calc_vel_in_bootstrap:
         '<param>_err_boot', 1D column: bootstrap uncertainties in <param> for motion model fit
 
-        For stars that fail boot_epochs_min criteria, np.nan is used
+        For stars that fail boot_epochs_min criteria, np.nan is used. '<param>_err_boot' is also
+        np.nan for a star that lost its motion model, or whose orbit fit failed, in any iteration.
         """
         # First, assert than n_boot > 0
         assert n_boot > 0, f'{n_boot=} is not possive!'
@@ -3825,6 +3827,8 @@ class MosaicSelfRef(object):
         motion_col_list = motion_model.motion_model_param_names(motion_model_list, with_errors=False, with_fixed=False)
         all_mm_map = motion_model.motion_model_map()
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
+        init_col_list = [col for mm in motion_model_list if mm.demote == 'on-missing-init'
+                         for col in mm.fit_param_names if col in ref_table.colnames]
         # Each draw needs as many distinct epochs as model selection does, so
         # a star keeps its model in every draw (capped at the epochs there are).
         run_min_epochs = getattr(self, 'min_epochs', None)
@@ -3876,6 +3880,9 @@ class MosaicSelfRef(object):
             star_table = StarTable(name=ref_table['name'], t=np.tile(t_arr[boot_idx], (n_rows, 1)), **columns)
             if 'motion_model_used' in ref_table.columns:
                 star_table['motion_model_input'] = ref_table['motion_model_used']
+            # Models fit from initial values (Orbit) start at the star's own fit
+            for col in init_col_list:
+                star_table[col] = np.array(ref_table[col], dtype=float)
 
             # The final choice (motion_model_used) is the ceiling; no
             # models are compared, and the same gates apply.
@@ -3892,7 +3899,21 @@ class MosaicSelfRef(object):
             # Quick check to make sure bootstrap calc was valid: output t0 should be
             # same as input t0_arr, since we used fixed_t0 option
             np.testing.assert_array_equal(star_table['t0'], t0_arr)
-            return positions, {col: np.array(star_table[col], dtype=float) for col in motion_col_list}
+
+            # A model that no star kept in this draw leaves no column: NaN,
+            # as for a star that loses its model while others keep it.
+            motions = {col: np.array(star_table[col], dtype=float) if col in star_table.colnames
+                       else np.full(n_rows, np.nan) for col in motion_col_list}
+            # An orbit fit that fails returns its initial elements. Counted as
+            # a result, they would make the error too small.
+            if 'orb_fit_converged' in star_table.colnames:
+                failed = ~np.array(star_table['orb_fit_converged'], dtype=bool)
+            else:
+                failed = np.ones(n_rows, dtype=bool)
+            for col in motion_model.Orbit.fit_param_names:
+                if col in motions:
+                    motions[col][failed] = np.nan
+            return positions, motions
 
         # Sum each value as its difference from the first iteration's.
         # Summing the raw values (positions up to hundreds of arcsec) and
@@ -5646,10 +5667,8 @@ def add_rows_for_new_stars(ref_table, star_list, idx_list, motion_model_name='Fi
             else:
                 new_col_empty = np.nan
 
-            if np.ndim(old_col.data) == 1:
-                new_col_shape = N_newstars
-            else:
-                new_col_shape = (N_newstars, old_col.shape[1])
+            # Keep every other dimension: orb_cov is (n_stars, 6, 6)
+            new_col_shape = (N_newstars,) + old_col.shape[1:]
 
             new_rows = np.full(new_col_shape, new_col_empty, dtype=dtype)
             new_col_arrays[col_name] = np.concatenate([old_col.data, new_rows], axis=0)
