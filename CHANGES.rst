@@ -50,6 +50,42 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   crowded fields discarded good matches and split one star into several
   reference rows. Pass ``matching='legacy'`` to reproduce earlier results.
 
+Bug fixes
+---------
+
+- In the iterations after the first, a reference star refit from a single
+  epoch no longer keeps an inconsistent position. The fast path that
+  averages such stars (``combine_lists_xym``) set ``x0``/``y0`` to the new
+  epoch's position but left ``t0`` and the motion parameters from the earlier
+  fit, so the star was propagated with its old velocity from the wrong epoch.
+  With epochs clustered in time this broke the matching, and stars split into
+  several reference rows. Such a star now comes out as ``fit_motion_models``
+  leaves it, and as it did before cea7916: Fixed at its measured position,
+  with NaN motion parameters, until a second epoch gives it a motion again.
+  Introduced in cea7916.
+- ``Parallax`` is again chosen only for stars with at least 4 epochs, as in
+  ``mm_rework``. Three epochs determine its five parameters, but three epochs
+  in one season cannot separate the parallax from the proper motion, and the
+  poor fit then broke the matching at other epochs. The threshold is the new
+  class attribute ``min_epochs``: 4 for ``Parallax``, and ``None`` (meaning
+  ``n_params``) for the other models. To change it, set the attribute before
+  fitting::
+
+      from flystar import motion_model
+      motion_model.Parallax.min_epochs = 3     # allow 3 epochs again
+      motion_model.Parallax.min_epochs = None  # same: None means n_params (3)
+
+  Like ``demote``, the setting applies to every later fit in the Python
+  process, in ``StarTable.fit_motion_models`` and in the aligners. flystar
+  reads it at each fit, so a script can change it between two alignment runs.
+  An aligner keeps no copy, so refitting an earlier aligner uses the current
+  value. A new process starts from the default. A value below
+  ``n_params`` counts as ``n_params``. Only model selection uses it: a star
+  with fewer epochs gets the most complex model it can support from
+  ``motion_models`` (``Linear`` if listed, otherwise ``Fixed``). The
+  aligners' velocity bootstrap draws at least that many distinct epochs, so a
+  star keeps its model in every draw.
+
 0.1.0 (2026-08-26)
 ==================
 
