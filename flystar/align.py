@@ -354,7 +354,9 @@ class MosaicSelfRef(object):
             leave ambiguous. See match.match, Notes. Names starting with any
             string in ``name_match_exclude`` are anonymous. Rows added during
             the alignment keep their plain starlist name in a 'name_key'
-            column, so later lists can match them by name. Name pairs enter
+            column, so later lists can match them by name; if another row
+            already holds that name, the key is blank and the row is matched
+            by position only. Name pairs enter
             the transformation only for use_in_trans rows, and are still
             subject to outlier rejection. By default False (positions and
             magnitudes only; output unchanged).
@@ -1542,8 +1544,6 @@ class MosaicSelfRef(object):
             _use = np.asarray(use_in_trans, dtype=bool)
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
-                # Original reference rows win among same-name candidates.
-                _prefer = self.name_prefer_mask()
             idx1, idx2, dr, dm = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 ref_list['x'][use_in_trans], ref_list['y'][use_in_trans], ref_list['m'][use_in_trans],
@@ -1552,7 +1552,6 @@ class MosaicSelfRef(object):
                 sigma_pos=self.match_sigma_pos, sigma_mag=self.match_sigma_mag,
                 names1=np.asarray(star_list_T['name']).astype(str) if self.name_match else None,
                 names2=_keys[_use] if self.name_match else None,
-                name_prefer2=_prefer[_use] if self.name_match else None,
                 name_dr_tol=self.name_match_dr_tol[nn] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
@@ -1740,8 +1739,6 @@ class MosaicSelfRef(object):
 
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
-                # Original reference rows win among same-name candidates.
-                _prefer = self.name_prefer_mask()
             match_out = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 ref_list['x'], ref_list['y'], ref_list['m'],
@@ -1750,7 +1747,6 @@ class MosaicSelfRef(object):
                 sigma_pos=self.match_sigma_pos, sigma_mag=self.match_sigma_mag,
                 names1=np.asarray(star_list_T['name']).astype(str) if self.name_match else None,
                 names2=_keys if self.name_match else None,
-                name_prefer2=_prefer if self.name_match else None,
                 name_dr_tol=self.name_match_dr_tol[nn] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
@@ -2263,31 +2259,6 @@ class MosaicSelfRef(object):
         self.ref_table['name_key'] = ref_name_keys(self.ref_table)
 
         return None
-
-    def name_prefer_mask(self):
-        """
-        Reference-table rows preferred among same-name match candidates.
-
-        name_key gives an original reference row and the rows added during
-        the run the same plain name (see set_name_keys), so several rows can
-        carry one name. Name matching must then pick the original row, which
-        is the star the name was assigned to, before the nearest added row.
-
-        Returns
-        -------
-        prefer : numpy array, dtype=bool, shape = [len(self.ref_table)]
-            True on original reference rows ('ref_orig'). All False if the
-            table has no 'ref_orig' column.
-        """
-        n_rows = len(self.ref_table)
-
-        # Tables without ref_orig have no original rows to prefer.
-        if 'ref_orig' not in self.ref_table.colnames:
-            return np.zeros(n_rows, dtype=bool)
-
-        prefer = np.asarray(self.ref_table['ref_orig'], dtype=bool)
-
-        return prefer
 
     def trim_columns(self):
         """
@@ -3403,8 +3374,6 @@ class MosaicSelfRef(object):
 
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
-                # Original reference rows win among same-name candidates.
-                _prefer = self.name_prefer_mask()
             idx_lis, idx_ref, dr, dm, status = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 xref, yref, mref,
@@ -3414,7 +3383,6 @@ class MosaicSelfRef(object):
                 sigma_pos=self.match_sigma_pos, sigma_mag=self.match_sigma_mag,
                 names1=np.asarray(star_list_T['name']).astype(str) if self.name_match else None,
                 names2=_keys if self.name_match else None,
-                name_prefer2=_prefer if self.name_match else None,
                 name_dr_tol=self.name_match_dr_tol[-1] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
@@ -4248,7 +4216,9 @@ class MosaicToRef(MosaicSelfRef):
             leave ambiguous. See match.match, Notes. Names starting with any
             string in ``name_match_exclude`` are anonymous. Rows added during
             the alignment keep their plain starlist name in a 'name_key'
-            column, so later lists can match them by name. Name pairs enter
+            column, so later lists can match them by name; if another row
+            already holds that name, the key is blank and the row is matched
+            by position only. Name pairs enter
             the transformation only for use_in_trans rows, and are still
             subject to outlier rejection. By default False (positions and
             magnitudes only; output unchanged).
@@ -7176,9 +7146,10 @@ def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
     ...) that makes it unique, e.g. ``"  3_S0-2"`` -> ``"  3_S0-2_1"``.
     That happens when a detection that created a row in one iteration fails
     to match that row in the next. Names that don't collide are unchanged.
-    Take a star's identity from 'name_key' or 'idx_in_list', not by parsing
-    'name': ``"  3_S0-2_1"`` reads the same as an added star whose starlist
-    name was ``"S0-2_1"``.
+    Take a star's identity from 'idx_in_list', not by parsing 'name':
+    ``"  3_S0-2_1"`` reads the same as an added star whose starlist name was
+    ``"S0-2_1"``. Nor from 'name_key', which is blank on a row whose name
+    another row already held when it was added (see set_name_keys).
 
     The 'name' column's dtype is widened when, and only when, the incoming
     names are longer than it can hold, so that nothing is silently truncated.
@@ -7268,6 +7239,11 @@ def set_name_keys(name_key, idx_ref_new, new_names):
     """
     Fill 'name_key' for new rows, widening the string dtype if needed.
 
+    A new row gets its plain starlist name as its key, unless another row
+    already carries that key or the name occurs more than once among the new
+    rows. Then its key is blank, so each name is the key of at most one row
+    and name matching never has to choose between rows.
+
     Parameters
     ----------
     name_key : array-like of str
@@ -7281,13 +7257,35 @@ def set_name_keys(name_key, idx_ref_new, new_names):
     -------
     numpy.ndarray of str
         The updated column.
+
+    Notes
+    -----
+    A blank key is anonymous (match.is_named), so the row is matched by
+    position only. This happens when a named detection fails to pair with
+    its own row (e.g. it lies beyond name_match_dr_tol) and is added as a
+    new row: later detections of that name then pair with the original row,
+    not with whichever row is nearer.
     """
     keys = np.asarray(name_key).astype(str)
     new_names = np.char.strip(np.asarray(new_names).astype(str))
+    idx_ref_new = np.asarray(idx_ref_new, dtype=int)
+
+    # Widen the dtype so long names aren't truncated.
     u1 = np.dtype('U1').itemsize
     width = max(keys.dtype.itemsize, new_names.dtype.itemsize) // u1
     keys = keys.astype(f'U{max(width, 1)}')
-    keys[idx_ref_new] = new_names
+
+    # Keys already held by the other rows.
+    others = np.ones(len(keys), dtype=bool)
+    others[idx_ref_new] = False
+    taken = np.char.strip(keys[others])
+    taken = taken[np.char.str_len(taken) > 0]
+
+    # Blank names that are taken, or repeated among the new rows.
+    uniq, counts = np.unique(new_names, return_counts=True)
+    repeated = uniq[counts > 1]
+    collide = np.isin(new_names, taken) | np.isin(new_names, repeated)
+    keys[idx_ref_new] = np.where(collide, '', new_names)
 
     return keys
 

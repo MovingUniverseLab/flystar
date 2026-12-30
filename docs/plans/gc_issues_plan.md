@@ -7,7 +7,7 @@ The Galactic Center AO astrometry analysis found seven problems in FlyStar. Ling
 | PR #36 | Stale motion after single-epoch refits; Parallax needs 4 epochs | bug fix (Lingfeng) | merge | 0 |
 | PR #38 | Merge overlapping tests, remove clutter | tests only (Lingfeng) | merge | 0 |
 | 5 | `MosaicToRef` with name matching fails | bug | small | 1 |
-| 7 | Same-name candidates no longer prefer original rows | regression | small | 1 |
+| 7 | Same-name candidates no longer prefer original rows (superseded: added rows get a blank `name_key`) | regression | small | 1 |
 | 6 | Rows added during a run can share a name | bug | small | 1 |
 | 4 | Cleanup deletes reference rows | behavior | medium | 2 |
 | 9 | `MosaicToRef` output can carry catalog motion models when `update_ref_orig` is not `False` | behavior | small–medium | 2 |
@@ -85,6 +85,8 @@ Reverting `62d4ba9` and the `align.py` half of `35300f9` gets most of the way th
 **Tests.** A list star's name is carried by an original row and by a nearer added row, both inside `name_match_dr_tol`. The star must pair with the original row in `override` and `tiebreak` modes, under both `legacy` and `chi2` matching. Add one case that goes through a `Mosaic*Ref.fit`.
 
 **Decided.** The preference is always on when name matching is on. There is no option to turn it off. That was the behavior before the removal.
+
+**Superseded (2026-12-30).** The preference was replaced by removing its cause. `set_name_keys` now gives an added row a blank `name_key` when another row already holds that name, or when the name occurs twice among the rows added together. Each name is then the key of at most one row, so name matching never has to choose, and `name_prefer2` was removed from `match.py` and `align.py`. One case differs from the preference: when the original row is outside `name_match_dr_tol` and the added row is inside, the star is now matched by position, not to the added row by name.
 
 ### 6. Rows added during a run get unique names
 

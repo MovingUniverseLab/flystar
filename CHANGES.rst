@@ -125,6 +125,16 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   last call. The new option ``keep_columns`` (``None``, a list of names, or
   ``'all'``) adds columns to the working set or carries every column as
   before.
+- With name matching on, a row added during a run gets a blank
+  ``name_key`` when another row already holds that name, so each name is
+  the key of at most one row. Before, a named detection that missed its own
+  row (for example, beyond ``name_match_dr_tol``) became an added row with
+  the same key, and later detections of the star could pair with that row
+  instead, splitting the star across rows. The added row is now matched by
+  position only. ``match.match``, ``match.match_chi2``,
+  ``match.match_name_override`` and ``match.same_name_candidates`` no
+  longer take ``name_prefer2``/``prefer2``; the nearest same-name candidate
+  always wins.
 
 Performance
 -----------
