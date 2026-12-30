@@ -177,6 +177,18 @@ Bug fixes
   because the fits did not get the starting elements. If an orbit fit fails in
   any iteration, that star's errors are NaN.
 - ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
+  refits stars whose motion the fit held (``update_ref_motion`` False). Their
+  ``<param>_err_boot`` is NaN, since none of their motion parameters were fit;
+  their ``xe_boot``, ``ye_boot`` and ``me_boot`` are computed as before.
+  Frozen stars of every model had been refit in each draw, and frozen
+  ``Orbit`` stars got orbital-element errors.
+- ``calc_bootstrap_errors`` can be called again on the same object. It had
+  failed with ``ValueError`` because its columns already existed; a repeat
+  call now replaces them and removes ``<param>_err_boot`` columns it does not
+  recompute. With ``update_errors=True``, a repeat call keeps the first
+  ``xe_list`` (``ye_list``, ``me_list``) and adds the new bootstrap error to
+  it, instead of to the previous total.
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
   fails with ``KeyError`` when an iteration leaves no star with one of the
   motion models (e.g. ``'pi'`` with few ``Parallax`` stars). A star that loses
   its model in any iteration gets NaN errors, as before.

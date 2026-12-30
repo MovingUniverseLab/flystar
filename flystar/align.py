@@ -3739,6 +3739,7 @@ class MosaicSelfRef(object):
            calculate position alignment errors, by default True
         update_errors : boolean, optional
             If True, save the starlist errors as xe_list, bootstrap errors as xe_boot, and their quad sum as xe (and likewise for ye and me). If False (default), leave the starlist errors in place as xe and bootstrap errors as xe_boot.
+            Once xe_list exists, a repeat call keeps it and sets xe to its quad sum with the new xe_boot.
             By default False.
         processes : int, optional
             Number of bootstrap iterations to run at the same time, by default 1. They run in threads,
@@ -3760,7 +3761,11 @@ class MosaicSelfRef(object):
         '<param>_err_boot', 1D column: bootstrap uncertainties in <param> for motion model fit
 
         For stars that fail boot_epochs_min criteria, np.nan is used. '<param>_err_boot' is also
-        np.nan for a star that lost its motion model, or whose orbit fit failed, in any iteration.
+        np.nan for a star that lost its motion model, or whose orbit fit failed, in any iteration,
+        and for a star whose motion the fit held (update_ref_motion False), which is not refit.
+
+        Calling it again replaces these columns. '<param>_err_boot' columns from an earlier call
+        are removed first, so a call with calc_vel_in_bootstrap=False leaves none behind.
         """
         # First, assert than n_boot > 0
         assert n_boot > 0, f'{n_boot=} is not possive!'
@@ -3797,6 +3802,10 @@ class MosaicSelfRef(object):
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
         init_col_list = [col for mm in motion_model_list if mm.demote == 'on-missing-init'
                          for col in mm.fit_param_names if col in ref_table.colnames]
+        # Stars whose motion the fit held (update_ref_motion False) were not
+        # fit, so they have no motion error to bootstrap: they are not refit
+        # in the draws, and their '<param>_err_boot' is NaN.
+        frozen = motion_model.frozen_motion_mask(ref_table)
         # Each draw needs as many distinct epochs as model selection does, so
         # a star keeps its model in every draw (capped at the epochs there are).
         run_min_epochs = getattr(self, 'min_epochs', None)
@@ -3851,6 +3860,9 @@ class MosaicSelfRef(object):
             # Models fit from initial values (Orbit) start at the star's own fit
             for col in init_col_list:
                 star_table[col] = np.array(ref_table[col], dtype=float)
+            # fit_motion_models skips the frozen stars.
+            if np.any(frozen):
+                star_table['update_ref_motion'] = ~frozen
 
             # The final choice (motion_model_used) is the ceiling; no
             # models are compared, and the same gates apply.
@@ -3865,8 +3877,11 @@ class MosaicSelfRef(object):
             )
 
             # Quick check to make sure bootstrap calc was valid: output t0 should be
-            # same as input t0_arr, since we used fixed_t0 option
-            np.testing.assert_array_equal(star_table['t0'], t0_arr)
+            # same as input t0_arr, since we used fixed_t0 option. Frozen stars
+            # are not fit, so they are left out (all frozen: no t0 column).
+            if 't0' in star_table.colnames:
+                np.testing.assert_array_equal(np.asarray(star_table['t0'])[~frozen],
+                                              np.asarray(t0_arr)[~frozen])
 
             # A model that no star kept in this draw leaves no column: NaN,
             # as for a star that loses its model while others keep it.
@@ -3881,6 +3896,11 @@ class MosaicSelfRef(object):
             for col in motion_model.Orbit.fit_param_names:
                 if col in motions:
                     motions[col][failed] = np.nan
+
+            # Frozen stars were not fit: no motion error.
+            for col in motions:
+                motions[col][frozen] = np.nan
+
             return positions, motions
 
         # Sum each value as its difference from the first iteration's.
@@ -3938,12 +3958,18 @@ class MosaicSelfRef(object):
         for col in motion_col_list:
             data_dict[col+'_err_boot'] = motion_data_err[col]
 
+        # A repeat call replaces the columns of the last one. Motion errors
+        # from an earlier call that this one does not recompute are removed,
+        # so none are left over from a different bootstrap.
+        stale = [c for c in self.ref_table.colnames if c.endswith('_err_boot')]
+        self.ref_table.remove_columns(stale)
+
         for ff in col_heads_2D:
             col = Column(np.ones((len(self.ref_table), n_epochs)), name=ff)
             col.fill(np.nan)
 
             col[idx_good] = data_dict[ff]
-            self.ref_table.add_column(col)
+            self.ref_table[ff] = col
 
         # # Calculate chi^2 with bootstrap positional errors
         # # Determine which motion model to use:
@@ -3963,8 +3989,12 @@ class MosaicSelfRef(object):
             x_pred = x_pred[:, np.newaxis]
         if np.ndim(y_pred) == 1:
             y_pred = y_pred[:, np.newaxis]
-        xe_comb = np.hypot(self.ref_table['xe'], self.ref_table['xe_boot'])
-        ye_comb = np.hypot(self.ref_table['ye'], self.ref_table['ye_boot'])
+        # The starlist errors: xe_list once an earlier call with
+        # update_errors=True has folded a bootstrap error into xe.
+        xe_list = self.ref_table['xe_list'] if 'xe_list' in self.ref_table.colnames else self.ref_table['xe']
+        ye_list = self.ref_table['ye_list'] if 'ye_list' in self.ref_table.colnames else self.ref_table['ye']
+        xe_comb = np.hypot(xe_list, self.ref_table['xe_boot'])
+        ye_comb = np.hypot(ye_list, self.ref_table['ye_boot'])
         data_dict['chi2_x_boot'] = np.nansum((self.ref_table['x'] - x_pred)**2 / xe_comb**2, axis=1)
         data_dict['chi2_y_boot'] = np.nansum((self.ref_table['y'] - y_pred)**2 / ye_comb**2, axis=1)
         for ff in ['chi2_x_boot', 'chi2_y_boot']:
@@ -3972,7 +4002,7 @@ class MosaicSelfRef(object):
             col.fill(np.nan)
 
             col[idx_good] = data_dict[ff][idx_good]
-            self.ref_table.add_column(col)
+            self.ref_table[ff] = col
 
         # Now handle the velocities, if they were calculated
         if calc_vel_in_bootstrap:
@@ -3983,7 +4013,7 @@ class MosaicSelfRef(object):
                 col.fill(np.nan)
 
                 col[idx_good] = data_dict[ff]
-                self.ref_table.add_column(col)
+                self.ref_table[ff] = col
 
         if verbose:
             print('===================================')
@@ -3991,9 +4021,11 @@ class MosaicSelfRef(object):
             print('===================================')
 
         if update_errors:
-            self.ref_table['xe_list'] = self.ref_table['xe']
-            self.ref_table['ye_list'] = self.ref_table['ye']
-            self.ref_table['me_list'] = self.ref_table['me']
+            # Keep the starlist errors from the first such call: a repeat
+            # call adds its bootstrap error to them, not to the last total.
+            for c in ('xe', 'ye', 'me'):
+                if c + '_list' not in self.ref_table.colnames:
+                    self.ref_table[c + '_list'] = self.ref_table[c]
             self.ref_table['xe'] = np.hypot(self.ref_table['xe_list'], self.ref_table['xe_boot'])
             self.ref_table['ye'] = np.hypot(self.ref_table['ye_list'], self.ref_table['ye_boot'])
             self.ref_table['me'] = np.hypot(self.ref_table['me_list'], self.ref_table['me_boot'])

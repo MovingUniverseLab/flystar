@@ -4303,7 +4303,7 @@ def test_keep_columns_rejects_bad_values():
     return None
 
 
-def _bootstrap_mosaic(model, new_star=False, linear_star=False):
+def _bootstrap_mosaic(model, new_star=False, linear_star=False, frozen=False):
     """
     Fitted MosaicToRef with 30 fixed anchor stars and 3 stars of one motion model.
 
@@ -4315,6 +4315,8 @@ def _bootstrap_mosaic(model, new_star=False, linear_star=False):
         Add a star that is only in the last list and not in the reference list.
     linear_star : bool
         Make the first anchor star, a00, a Linear star that is only in the first two lists.
+    frozen : bool
+        Hold the 3 stars' motion (update_ref_motion False).
 
     Returns
     -------
@@ -4368,6 +4370,8 @@ def _bootstrap_mosaic(model, new_star=False, linear_star=False):
     if linear_star:
         ref['motion_model_input'][0] = 'Linear'
     ref['use_in_trans'] = np.arange(n) < n_anchor
+    if frozen:
+        ref['update_ref_motion'] = np.arange(n) < n_anchor
     if model == 'Orbit':
         for j, name in enumerate(mm.fit_param_names):
             ref[name] = np.append(np.full(n_anchor, np.nan), start[:, j])
@@ -4470,3 +4474,79 @@ def test_bootstrap_when_no_star_keeps_a_model():
         assert np.all(np.isfinite(np.asarray(tab[param + '_err_boot'], dtype=float)[rows])), param
 
     return
+
+
+@pytest.mark.parametrize('model', ['Orbit', 'Linear'])
+def test_bootstrap_frozen_stars_get_no_motion_error(model):
+    """
+    A star whose motion the fit held is not refit in the velocity bootstrap:
+    its motion errors are NaN, while its position errors and the other
+    stars' motion errors are still computed.
+    """
+    msc, rows = _bootstrap_mosaic(model, frozen=True)
+    tab = msc.ref_table
+    assert not np.any(np.asarray(tab['update_ref_motion'][rows], dtype=bool))
+
+    msc.calc_bootstrap_errors(n_boot=5, seed=1, calc_vel_in_bootstrap=True, verbose=False)
+
+    # The frozen stars: NaN in every motion error column. (Frozen Linear
+    # stars without catalog vx, vy end up Fixed; Orbit stars stay Orbit.)
+    boot_cols = [c for c in tab.colnames if c.endswith('_err_boot')]
+    assert 'x0_err_boot' in boot_cols
+    if model == 'Orbit':
+        assert 'orb_P_err_boot' in boot_cols
+    for col in boot_cols:
+        assert np.all(np.isnan(np.asarray(tab[col][rows]))), col
+
+    # Their positions still get the transformation error.
+    detected = np.isfinite(np.asarray(tab['x'][rows]))
+    assert np.all(np.isfinite(np.asarray(tab['xe_boot'][rows])[detected]))
+
+    # The anchors (Fixed, not frozen) keep finite motion errors.
+    anchors = np.setdiff1d(np.arange(len(tab)), rows)
+    assert np.all(np.isfinite(np.asarray(tab['x0_err_boot'][anchors])))
+
+    return None
+
+
+def test_bootstrap_repeat_call_replaces_columns():
+    """
+    A second calc_bootstrap_errors call replaces the first one's columns,
+    drops motion errors it does not recompute, and with update_errors adds
+    its error to the starlist errors, not to the last total.
+    """
+    import copy
+
+    ref = Table.read(f'{test_data_path}/ref_vel.lis', format='ascii')
+    lists = [starlists.StarList.from_table(Table.read(f'{test_data_path}/{name}.lis', format='ascii'))
+             for name in ('E', 'F')]
+    msc = align.MosaicToRef(ref, lists, dr_tol=0.08, dm_tol=99, trans_class=transforms.PolyTransform,
+                            trans_args={'order': 2}, mag_trans=False, trans_weights='both,var',
+                            motion_models=['Linear'], use_ref_new=False, update_ref_orig=False,
+                            init_guess_mode='name', verbose=False)
+    msc.fit()
+    xe_orig = np.array(msc.ref_table['xe'])
+
+    # One call on a copy: the reference for the repeat call below.
+    fresh = copy.deepcopy(msc)
+    fresh.calc_bootstrap_errors(n_boot=5, seed=3, calc_vel_in_bootstrap=False, verbose=False)
+
+    # First call with velocities, then a second without, same seed as fresh.
+    msc.calc_bootstrap_errors(n_boot=5, seed=9, calc_vel_in_bootstrap=True, update_errors=True,
+                              verbose=False)
+    assert 'vx_err_boot' in msc.ref_table.colnames
+    msc.calc_bootstrap_errors(n_boot=5, seed=3, calc_vel_in_bootstrap=False, update_errors=True,
+                              verbose=False)
+    tab = msc.ref_table
+
+    # Columns replaced by this call's values; no motion errors left over.
+    for col in ('xe_boot', 'ye_boot', 'me_boot'):
+        np.testing.assert_array_equal(np.asarray(tab[col]), np.asarray(fresh.ref_table[col]), err_msg=col)
+    assert not any(c.endswith('_err_boot') for c in tab.colnames)
+
+    # The starlist errors are kept once; xe is their sum with the new xe_boot.
+    np.testing.assert_array_equal(np.asarray(tab['xe_list']), xe_orig)
+    np.testing.assert_array_equal(np.asarray(tab['xe']),
+                                  np.hypot(xe_orig, np.asarray(tab['xe_boot'])))
+
+    return None
