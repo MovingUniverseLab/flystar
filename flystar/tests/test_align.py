@@ -4301,3 +4301,172 @@ def test_keep_columns_rejects_bad_values():
                             keep_columns=[1, 2])
 
     return None
+
+
+def _bootstrap_mosaic(model, new_star=False, linear_star=False):
+    """
+    Fitted MosaicToRef with 30 fixed anchor stars and 3 stars of one motion model.
+
+    Parameters
+    ----------
+    model : str
+        Motion model of the 3 stars.
+    new_star : bool
+        Add a star that is only in the last list and not in the reference list.
+    linear_star : bool
+        Make the first anchor star, a00, a Linear star that is only in the first two lists.
+
+    Returns
+    -------
+    mosaic : MosaicToRef
+        After ``fit``.
+    rows : numpy array of int
+        The rows of the 3 stars in ``mosaic.ref_table``.
+    """
+    rng = np.random.default_rng(1)
+    n_anchor, n_target, sig = 30, 3, 5e-4
+    # Enough epochs that no single one dominates an orbit fit
+    epochs = 2010. + np.linspace(0., 15., 24)
+    mm = motion_model.motion_model_map()[model]
+    fixed = {'t0': np.full(n_target, 2015.)}
+    if model == 'Orbit':
+        params = np.array([[16., 2012., .3, 50., 20., 40.],
+                           [14., 2014., .5, 120., 100., 200.],
+                           [18., 2016., .2, 70., 250., 300.]])
+        start = params + np.array([.05, .01, .002, .1, .1, .1])
+    else:
+        slopes = {'vx': .01, 'vy': -.01, 'vx0': .01, 'vy0': -.01, 'ax': .001, 'ay': -.001, 'pi': .01}
+        params = np.array([[slopes.get(p, 3. * (i + 1)) for p in mm.fit_param_names]
+                           for i in range(n_target)])
+    if model == 'Parallax':
+        fixed.update({'ra': 266.4, 'dec': -29.0})
+    x_t, y_t = mm().predict_positions(np.tile(epochs, (n_target, 1)), params, fixed_params_dict=dict(fixed))
+
+    n = n_anchor + n_target
+    names = np.array([f'a{i:02d}' for i in range(n_anchor)] + [f'target{i}' for i in range(n_target)])
+    x = np.vstack([np.tile(rng.uniform(-10, 10, (n_anchor, 1)), len(epochs)), x_t])
+    y = np.vstack([np.tile(rng.uniform(-10, 10, (n_anchor, 1)), len(epochs)), y_t])
+    m = np.linspace(12., 18., n)
+
+    def starlist(names, x, y, m, **meta):
+        k = len(names)
+        return starlists.StarList(name=names, x=x, y=y, m=m, xe=np.full(k, sig), ye=np.full(k, sig),
+                                  me=np.full(k, .01), **meta)
+
+    lists = []
+    for e, epoch in enumerate(epochs):
+        cols = [names, x[:, e] + rng.normal(0, sig, n), y[:, e] + rng.normal(0, sig, n), m]
+        if new_star and epoch == epochs[-1]:
+            cols = [np.append(c, v) for c, v in zip(cols, ('new', 11., 11., 15.03))]
+        if linear_star and e >= 2:
+            cols = [c[1:] for c in cols]
+        lists.append(starlist(*cols, list_time=epoch, list_name=str(e)))
+
+    ref = starlist(names, x[:, 0], y[:, 0], m)
+    ref['x0'], ref['y0'], ref['t0'] = x[:, 0], y[:, 0], np.full(n, epochs[0])
+    ref['motion_model_input'] = np.array(['Fixed'] * n_anchor + [model] * n_target, dtype='U12')
+    if linear_star:
+        ref['motion_model_input'][0] = 'Linear'
+    ref['use_in_trans'] = np.arange(n) < n_anchor
+    if model == 'Orbit':
+        for j, name in enumerate(mm.fit_param_names):
+            ref[name] = np.append(np.full(n_anchor, np.nan), start[:, j])
+
+    fixed_params = {'ra': 266.4, 'dec': -29.0} if model == 'Parallax' else None
+    mosaic = align.MosaicToRef(ref, lists, dr_tol=[.6], dm_tol=[.1], trans_class=transforms.PolyTransform,
+                               trans_args={'order': 1}, mag_trans=False, motion_models=['Fixed', model],
+                               fixed_params_dict=fixed_params, update_ref_orig=True, init_guess_mode='name',
+                               verbose=False)
+    mosaic.fit()
+    tab = mosaic.ref_table
+    return mosaic, np.array([_row(tab, f'target{i}') for i in range(n_target)])
+
+
+@pytest.mark.parametrize('model', [name for name in motion_model.motion_model_map() if name != 'Empty'])
+def test_bootstrap_errors_for_every_motion_model(model):
+    """
+    The velocity bootstrap gives an error close to the fit's own error for every
+    fitted parameter of every motion model.
+
+    Orbit errors were all NaN: its fit starts from the current elements, and
+    the bootstrap did not pass them. The list of models comes from
+    motion_model_map, so a new model is tested as soon as it is added.
+    """
+    mosaic, rows = _bootstrap_mosaic(model)
+    assert list(mosaic.ref_table['motion_model_used'][rows]) == [model] * 3
+    mosaic.calc_bootstrap_errors(n_boot=30, seed=42, verbose=False)
+    tab = mosaic.ref_table
+    for param in motion_model.motion_model_map()[model].fit_param_names:
+        boot = np.asarray(tab[param + '_err_boot'], dtype=float)[rows]
+        assert np.all(np.isfinite(boot)) and np.all(boot > 0), param
+        ratio = np.median(boot / np.asarray(tab[param + '_err'], dtype=float)[rows])
+        assert 0.5 < ratio < 2, (param, ratio)
+
+    return
+
+
+def test_bootstrap_failed_orbit_fit_gives_nan(monkeypatch):
+    """
+    A star whose orbit fit fails in one iteration gets NaN errors.
+
+    A failed fit returns its initial elements. Counted as a result, they would
+    make the error too small.
+    """
+    mosaic, rows = _bootstrap_mosaic('Orbit')
+    fit_one_star = motion_model.Orbit.fit_one_star
+    calls = []
+
+    def fail_once(self, t, x, y, xe, ye, valid, init_params, *args):
+        # The 3 orbits are fit in row order: fail the first one in the second iteration.
+        calls.append(1)
+        if len(calls) == 4:
+            valid = np.zeros_like(valid)
+        return fit_one_star(self, t, x, y, xe, ye, valid, init_params, *args)
+
+    monkeypatch.setattr(motion_model.Orbit, 'fit_one_star', fail_once)
+    mosaic.calc_bootstrap_errors(n_boot=5, seed=42, verbose=False)
+    assert len(calls) == 15
+    for param in motion_model.Orbit.fit_param_names:
+        err = np.asarray(mosaic.ref_table[param + '_err_boot'], dtype=float)[rows]
+        np.testing.assert_array_equal(np.isfinite(err), [False, True, True], err_msg=param)
+
+    return
+
+
+def test_new_star_after_orbit_fit():
+    """
+    A star first seen after an orbit fit is added to the reference table.
+
+    add_rows_for_new_stars built 2D rows for every column that is not 1D, and
+    failed on orb_cov, which has shape (n_stars, 6, 6).
+    """
+    mosaic, rows = _bootstrap_mosaic('Orbit', new_star=True)
+    tab = mosaic.ref_table
+    i_new = np.flatnonzero(tab['n_detect'] == 1)
+    assert len(i_new) == 1 and len(tab) == 34
+    assert tab['orb_cov'].shape == (len(tab), 6, 6)
+    assert np.all(np.isnan(tab['orb_cov'][i_new]))
+    assert np.all(np.isfinite(tab['orb_cov'][rows]))
+    assert list(tab['motion_model_used'][rows]) == ['Orbit'] * 3
+
+    return
+
+
+def test_bootstrap_when_no_star_keeps_a_model():
+    """
+    The velocity bootstrap runs when no star keeps one of the models in a draw.
+
+    The only Linear star has 2 epochs. Draws with one of them leave the table
+    without a vx column, which failed with KeyError. That star gets NaN
+    errors, and the other stars keep theirs.
+    """
+    mosaic, rows = _bootstrap_mosaic('Acceleration', linear_star=True)
+    tab = mosaic.ref_table
+    assert tab['motion_model_used'][_row(tab, 'a00')] == 'Linear'
+
+    mosaic.calc_bootstrap_errors(n_boot=10, seed=42, verbose=False)
+    assert np.all(np.isnan(np.asarray(tab['vx_err_boot'], dtype=float)))
+    for param in motion_model.Acceleration.fit_param_names:
+        assert np.all(np.isfinite(np.asarray(tab[param + '_err_boot'], dtype=float)[rows])), param
+
+    return
