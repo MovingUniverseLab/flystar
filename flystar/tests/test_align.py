@@ -1,5 +1,6 @@
 import pytest
 import flystar
+import copy
 import numpy as np
 from astropy.table import Table
 from flystar import align, starlists, transforms, motion_model
@@ -704,6 +705,34 @@ def test_bootstrap_errors_far_from_origin():
         np.testing.assert_allclose(a[ok], b[ok], rtol=1e-3, err_msg=col)
 
     return
+
+@pytest.mark.parametrize('calc_vel', [False, True])
+def test_bootstrap_does_not_depend_on_processes(calc_vel):
+    """The same seed gives identical bootstrap errors whatever processes is."""
+    ref = Table.read(f'{test_data_path}/ref_vel.lis', format='ascii')
+    lists = [starlists.StarList.from_table(Table.read(f'{test_data_path}/{name}.lis', format='ascii'))
+             for name in ('E', 'F')]
+    msc = align.MosaicToRef(ref, lists, dr_tol=0.08, dm_tol=99, trans_class=transforms.PolyTransform,
+                            trans_args={'order': 2}, mag_trans=False, trans_weights='both,var',
+                            motion_models=['Linear'], use_ref_new=False, update_ref_orig=False,
+                            init_guess_mode='name', verbose=False)
+    msc.fit()
+
+    tables = []
+    for processes in (1, 3):
+        m = copy.deepcopy(msc)
+        m.calc_bootstrap_errors(n_boot=10, seed=42, calc_vel_in_bootstrap=calc_vel, processes=processes, verbose=False)
+        tables.append(m.ref_table)
+    cols = [c for c in tables[0].colnames if c.endswith('_boot')]
+    assert 'xe_boot' in cols and np.any(np.asarray(tables[0]['xe_boot']) > 0)
+    for col in cols:
+        np.testing.assert_array_equal(np.asarray(tables[0][col]), np.asarray(tables[1][col]), err_msg=col)
+
+    with pytest.raises(ValueError, match='processes'):
+        msc.calc_bootstrap_errors(n_boot=2, processes=0, verbose=False)
+
+    return
+
 
 @pytest.mark.parametrize('boot_epochs_min', [-1, 2])
 def test_bootstrap_with_fixed_t0(boot_epochs_min):
