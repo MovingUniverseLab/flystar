@@ -4099,7 +4099,7 @@ class MosaicToRef(MosaicSelfRef):
         # Reference behavior (MosiacToRef specific)
         use_ref_new=False,
         update_ref_orig=False,
-        keep_ref_orig='footprint',
+        keep_ref_orig=False,
         # Transformation parameters
         trans_class=transforms.PolyTransform,
         trans_args={'order': 1},
@@ -4354,7 +4354,7 @@ class MosaicToRef(MosaicSelfRef):
             ``n_detect = 0``. With update_ref_orig=False, or when the star is
             frozen (``update_ref_motion`` False), it keeps its catalog
             values; otherwise it is ``Empty``, with NaN parameters and
-            infinite errors. By default 'footprint'. On 35-list mosaics either
+            infinite errors. By default False. On 35-list mosaics either
             setting costs under 4% runtime.
 
             Every cleanup is recorded: ``self.removed_rows`` holds one entry

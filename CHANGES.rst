@@ -106,12 +106,11 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   has ``n_detect = 0`` and is ``Empty`` unless ``update_ref_orig=False`` or
   the star is frozen. ``'footprint'`` keeps only the rows inside the union of
   the convex hulls of the lists' transformed detections. The default is
-  ``'footprint'`` for ``MosaicToRef``, so catalog stars inside the lists'
-  footprint that no list detects now stay in the output; pass
-  ``keep_ref_orig=False`` for the earlier output. ``MosaicSelfRef`` defaults
-  to ``False``. Every cleanup is now recorded: ``self.removed_rows`` lists
-  the removed rows by name, and ``ref_table.meta`` carries the counts
-  (``n_removed_rows``, ``n_removed_ref_orig``, ``n_kept_ref_orig``).
+  ``False`` for both ``MosaicToRef`` and ``MosaicSelfRef``, so the output
+  matches the earlier behavior unless the option is set. Every cleanup is now
+  recorded: ``self.removed_rows`` lists the removed rows by name, and
+  ``ref_table.meta`` carries the counts (``n_removed_rows``,
+  ``n_removed_ref_orig``, ``n_kept_ref_orig``).
 - ``MosaicToRef``: catalog motion models now reach the output only with
   ``update_ref_orig=False``, or for frozen stars (``update_ref_motion`` False).
   With ``True``, ``'periter'`` or ``'atend'``, the final pass also demotes a

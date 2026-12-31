@@ -303,7 +303,7 @@ Which stars drive the fit
        demoted. ``motion_model_from_ref`` marks the rows whose motion model
        is the catalog's.
    * - ``keep_ref_orig``
-     - ``'footprint'`` / ``False``
+     - ``False``
      - Which reference rows survive when rows with no detections are removed,
        after each iteration and after the final pass. ``False`` removes them
        like any other row; ``'footprint'`` keeps those inside the union of the
@@ -314,9 +314,7 @@ Which stars drive the fit
        under ``update_ref_orig=False`` or when frozen; otherwise it is
        ``Empty``. ``self.removed_rows`` records the removed rows, and
        ``ref_table.meta`` counts them per cleanup (``n_removed_rows``,
-       ``n_removed_ref_orig``, ``n_kept_ref_orig``). The default is
-       ``'footprint'`` for :class:`~flystar.align.MosaicToRef` and ``False``
-       for :class:`~flystar.align.MosaicSelfRef`.
+       ``n_removed_ref_orig``, ``n_kept_ref_orig``).
 
 .. _choosing-update-ref-orig:
 

@@ -136,7 +136,7 @@ order. Every difference comes from a decided change:
   names collided are renamed with `_<n>`. This renames 4–5 rows on the
   synthetic sets and removes all 362 repeated names on `f146`.
 - **Item 9 (`c8851b6`):** adds the new column `motion_model_from_ref`.
-- **Item 4 (`19fa983`):** with the `'footprint'` default for
+- **Item 4 (`19fa983`):** with the `'footprint'` default (at the time) for
   {class}`~flystar.align.MosaicToRef`, keeps 4 catalog rows on `s4toref`
   that the cleanup used to remove.
 - **No change with defaults:** items 5 and 7 on these data sets, and items 1,

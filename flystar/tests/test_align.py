@@ -3229,6 +3229,20 @@ def test_keep_ref_orig_rejects_bad_value():
     return None
 
 
+def test_keep_ref_orig_defaults_to_false():
+    """Both MosaicToRef and MosaicSelfRef default to keep_ref_orig=False."""
+    ref, lists = _catalog_with_unseen_stars()
+
+    # MosaicToRef against the catalog, and MosaicSelfRef on the lists alone.
+    to_ref = align.MosaicToRef(ref, lists, dr_tol=[0.1])
+    self_ref = align.MosaicSelfRef(lists, dr_tol=[0.1])
+
+    assert to_ref.keep_ref_orig is False
+    assert self_ref.keep_ref_orig is False
+
+    return None
+
+
 def _motion_rule_mosaic(update_ref_orig):
     """
     A Gaia-like Linear catalog for the item 9 rule, fit with MosaicToRef.
@@ -3300,7 +3314,8 @@ def _motion_rule_mosaic(update_ref_orig):
         trans_class=transforms.PolyTransform, trans_args={'order': 1},
         init_guess_mode='name', mag_trans=False,
         motion_models=['Empty', 'Fixed', 'Linear'],
-        update_ref_orig=update_ref_orig, verbose=False,
+        update_ref_orig=update_ref_orig, keep_ref_orig='footprint',
+        verbose=False,
     )
     mosaic.fit()
 
