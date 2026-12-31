@@ -4058,7 +4058,10 @@ class MosaicToRef(MosaicSelfRef):
     reference frame, and whether the reference stars' own positions are
     updated by the fit, are controlled by ``use_ref_new`` and
     ``update_ref_orig``. Set both to False to hold the input catalog fixed
-    and simply transform everything onto it.
+    and simply transform everything onto it. To let the starlists refine the
+    catalog, use ``update_ref_orig='periter'``, not ``True``: ``True`` refits
+    after every starlist, which drops the catalog's motions in the first
+    iteration.
 
     Individual stars can also be frozen regardless of ``update_ref_orig`` by
     setting the ``update_ref_motion`` column to ``False`` in the input
@@ -4284,17 +4287,29 @@ class MosaicToRef(MosaicSelfRef):
             We determine which stars to use through setting a boolean use_in_trans flag.
 
         update_ref_orig : boolean or str, optional
-            Should we update the reference values (position, velocity, t0) after each starlist
-            is transformed in each iteration?
+            When to refit the reference stars' values (position, motion model, t0)
+            from the transformed starlists. One of:
 
-                False if you want to get into an absolute reference frame and are using Gaia data.
-                True if you want to use the reference list as more of an initial guess.
-                'periter' if you want to align all the starlists, then calculate the velocity.
+                False
+                    Never. The catalog is held as given, in every iteration and in
+                    the output. Use this to stay in an absolute frame such as Gaia.
+                'periter' (recommended for refining a catalog)
+                    Hold the catalog while the starlists of an iteration are
+                    aligned, then refit from all of them after the last list of
+                    each iteration, and again in the final pass.
+                'atend'
+                    Hold the catalog through every iteration and refit only in
+                    the final pass.
+                True
+                    Refit after every starlist.
 
-            With True, the first iteration refits each star from a single epoch once
-            the first starlist is in, so catalog motions are dropped and the other
-            starlists are aligned to a stationary reference. Use 'periter' to refine a
-            reference list that has motions.
+            To use the reference list as an initial guess that the starlists
+            refine, use 'periter' rather than True. With True, the first iteration
+            refits each star from a single epoch once the first starlist is in:
+            the catalog's motions are dropped, every star becomes Fixed, and the
+            remaining starlists are aligned to a stationary reference. Later
+            iterations recover the motions only as far as the first iteration's
+            transformations allow. True is kept for compatibility.
 
             Note that this only impacts the stars that are in the original reference list... the
             newly identified stars that end up in ref_table will always be updated; but not always

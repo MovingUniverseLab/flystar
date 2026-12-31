@@ -191,8 +191,12 @@ Documentation
 - ``update_ref_orig=True`` is now documented as refitting the reference after
   every starlist. In the first iteration each star is then refit from a single
   epoch once the first list is in, so a catalog's motions are dropped and the
-  other lists are aligned to a stationary reference. Use ``'periter'`` to
-  refine a reference list that has motions. The behavior itself is unchanged.
+  other lists are aligned to a stationary reference. The docs now recommend
+  ``'periter'`` over ``True`` for refining a reference catalog, with a new
+  "Choosing update_ref_orig" section in the alignment guide. The behavior
+  itself is unchanged.
+- The ``update_ref_orig`` entry in the alignment guide described ``'atend'`` as
+  never refitting. It refits in the final pass, and now says so.
 - The example notebooks run against the current API. The name-matching example
   is rewritten. The OB150029 Gaia example runs end to end again: pass 2 ties
   its transformations to the Gaia stars only, pass 3 uses
