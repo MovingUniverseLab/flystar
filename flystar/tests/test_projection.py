@@ -11,6 +11,11 @@ from astropy.wcs import WCS
 
 from flystar import projection
 
+# 'flat_legacy' is deprecated; the tests that still exercise it on purpose
+# don't need to see the warning (test_flat_legacy_is_deprecated checks it).
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:projection='flat_legacy' is deprecated:DeprecationWarning")
+
 # Centers used throughout: the Galactic Center declination and a high one.
 CENTERS = [(266.4168, -29.0078), (150.0, 60.0)]
 FIELDS = [60.0, 300.0, 1800.0]   # field half-widths in arcsec (1', 5', 30')
@@ -94,15 +99,21 @@ def numerical_jacobian(ra, dec, ra0, dec0, proj, step_as=0.1):
     d(xi, eta) / d(alpha*, delta) by central differences along each star's
     own east and north (exact offsets on the sphere).
     """
-    c = SkyCoord(ra * u.deg, dec * u.deg)
     h = step_as * u.arcsec
     zero = 0 * u.arcsec
+
+    def offsets(dlon, dlat):
+        # One star at a time: astropy < 6 can't offset an array of SkyCoords.
+        out = [SkyCoord(r * u.deg, d * u.deg).spherical_offsets_by(dlon, dlat)
+               for r, d in zip(np.atleast_1d(ra), np.atleast_1d(dec))]
+        return (np.array([c.ra.deg for c in out]), np.array([c.dec.deg for c in out]))
+
     cols = []
     for dlon, dlat in [(h, zero), (zero, h)]:
-        cp = c.spherical_offsets_by(dlon, dlat)
-        cm = c.spherical_offsets_by(-dlon, -dlat)
-        xp, yp = projection.sky_to_plane(cp.ra.deg, cp.dec.deg, ra0, dec0, projection=proj)
-        xm, ym = projection.sky_to_plane(cm.ra.deg, cm.dec.deg, ra0, dec0, projection=proj)
+        ra_p, dec_p = offsets(dlon, dlat)
+        ra_m, dec_m = offsets(-dlon, -dlat)
+        xp, yp = projection.sky_to_plane(ra_p, dec_p, ra0, dec0, projection=proj)
+        xm, ym = projection.sky_to_plane(ra_m, dec_m, ra0, dec0, projection=proj)
         cols.append(np.stack([(xp - xm), (yp - ym)], axis=-1) / (2 * step_as))
     return np.stack(cols, axis=-1)
 

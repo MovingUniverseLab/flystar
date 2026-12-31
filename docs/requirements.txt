@@ -10,5 +10,5 @@ furo==2025.12.19
 sphinx-autoapi>=3.0
 myst-nb>=1.0
 
-# conf.py reads project metadata from pyproject.toml; tomllib is stdlib on 3.11+.
-tomli; python_version < "3.11"
+# conf.py reads project metadata from pyproject.toml with the stdlib tomllib
+# (Python 3.11+).

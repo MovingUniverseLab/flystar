@@ -290,11 +290,13 @@ Which stars drive the fit
        ``ref_table`` are used in subsequent transformations, or merely carried.
    * - ``update_ref_orig``
      - ``False``
-     - :class:`~flystar.align.MosaicToRef` only. Whether to update the reference
-       positions and motions as lists are transformed. Keep ``False`` to hold an
-       absolute frame such as Gaia; ``True`` treats the reference as an initial
-       guess.  'periter' updates only on the final list pass; 'atend' keeps
-       original values everywhere.  See also update_ref_motion below.
+     - :class:`~flystar.align.MosaicToRef` only. When to refit the reference
+       stars from the transformed lists. ``False`` never refits, which holds
+       an absolute frame such as Gaia. ``'periter'`` refits after the last
+       list of each iteration, and is the choice for refining a catalog.
+       ``'atend'`` refits only in the final pass. ``True`` refits after every
+       list, which drops the catalog's motions in the first iteration; see
+       :ref:`choosing-update-ref-orig`. See also update_ref_motion below.
        In the output, catalog motion models survive only with ``False`` or
        for frozen stars; otherwise every catalog star gets the model its
        detections support, and a catalog ``Orbit`` with too few epochs is
@@ -315,6 +317,47 @@ Which stars drive the fit
        ``n_removed_ref_orig``, ``n_kept_ref_orig``). The default is
        ``'footprint'`` for :class:`~flystar.align.MosaicToRef` and ``False``
        for :class:`~flystar.align.MosaicSelfRef`.
+
+.. _choosing-update-ref-orig:
+
+Choosing update_ref_orig
+------------------------
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 40 46
+
+   * - Value
+     - Reference stars are refit
+     - Use it to
+   * - ``False``
+     - never
+     - hold an absolute frame, such as Gaia.
+   * - ``'periter'``
+     - after the last list of each iteration, and in the final pass
+     - refine a catalog with the lists. **Recommended** whenever the catalog
+       should change.
+   * - ``'atend'``
+     - only in the final pass
+     - align every iteration to the catalog as given, then report the stars'
+       own fits.
+   * - ``True``
+     - after every list
+     - Kept for compatibility; use ``'periter'`` instead.
+
+.. tip::
+
+   To treat a reference catalog as an initial guess, use
+   ``update_ref_orig='periter'`` rather than ``True``.
+
+   With ``True`` the reference is refit as soon as the first list is in. At
+   that point every star has a single epoch, so each one is refit as
+   ``Fixed``: its catalog motion is dropped, and the remaining lists of the
+   first iteration are aligned to a stationary reference. For a catalog with
+   real proper motions, that leaves a frame error which the later iterations
+   do not fully remove. With ``'periter'`` the catalog, with its motions,
+   anchors every list of an iteration, and the refit uses all the lists at
+   once.
 
 .. _update-ref-motion:
 
@@ -358,7 +401,7 @@ catalog evolve freely::
 
     align_obj = MosaicToRef(
         ref_list=ref_list,
-        update_ref_orig=True,   # all other stars update normally
+        update_ref_orig='periter',   # all other stars update once per iteration
         ...
     )
 
@@ -377,10 +420,10 @@ catalog evolve freely::
 
    Combining the two::
 
-       update_ref_orig=False, update_ref_motion=True   # whole catalog frozen (Gaia mode)
-       update_ref_orig=True,  update_ref_motion=True   # whole catalog evolves
-       update_ref_orig=False, update_ref_motion=False  # redundantly frozen; fine
-       update_ref_orig=True,  update_ref_motion=False  # THIS star frozen; rest evolve
+       update_ref_orig=False,     update_ref_motion=True   # whole catalog frozen (Gaia mode)
+       update_ref_orig='periter', update_ref_motion=True   # whole catalog evolves
+       update_ref_orig=False,     update_ref_motion=False  # redundantly frozen; fine
+       update_ref_orig='periter', update_ref_motion=False  # THIS star frozen; rest evolve
 
 Motion fitting
 --------------
@@ -844,8 +887,12 @@ The ``projection`` keyword chooses how the sphere is flattened:
        5 mas at 1' (17 mas at :math:`\delta_0 = +60^\circ`), growing as the
        square of the distance from the center.
    * - ``'flat_legacy'``
-     - FlyStar's old code path, kept bit for bit for regression testing only.
-       It will be removed before the next release; do not use it for new work.
+     - **Deprecated**, and will be removed in a future release. FlyStar's code
+       path before 1.0, kept bit for bit: proper motions are copied into the
+       plane unrotated, and ``x0_err`` carries the old
+       :math:`\sigma_{\alpha*}\cos\delta_0` error. It adds no ``ra``/``dec``
+       columns. Using it raises a ``DeprecationWarning``; use it only to
+       reproduce earlier results.
 
 Every table that :func:`~flystar.analysis.prepare_gaia_for_flystar` and
 :func:`~flystar.analysis.project_gaia` return records its frame in ``meta``:

@@ -624,7 +624,6 @@ class PolyTransform(Transform2D):
         
         fit_p  = fitting.LinearLSQFitter()
 
-        #pdb.set_trace()
         px = fit_p(p_init_x, x, y, xref, weights=weights)
         py = fit_p(p_init_y, x, y, yref, weights=weights)
 
@@ -1164,12 +1163,10 @@ class LegTransform(Transform2D):
         #         # Second loop: df'/dy
         #         dxnew_dy += Xcoeff * (j) * x_cond**(i-j) * y_cond**(j-1)
         #         dynew_dy += Ycoeff * (j) * x_cond**(i-j) * y_cond**(j-1)
-        #         pdb.set_trace()
         #         print(i, j, dxnew_dx[10], dynew_dx[10], dxnew_dy[10], dynew_dy[10])
 
                 
         # # Take square root for xe/ye_new
-        # pdb.set_trace()
         
         # xe_new_cond = np.sqrt((dxnew_dx * xe_cond)**2 + (dxnew_dy * ye_cond)**2)
         # ye_new_cond = np.sqrt((dynew_dx * xe_cond)**2 + (dynew_dy * ye_cond)**2)

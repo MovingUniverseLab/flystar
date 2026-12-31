@@ -1,7 +1,6 @@
 """Write the legacy Gaia-ingestion snapshot used by test_gaia_projection.py.
 
-TEMPORARY: removed together with the 'flat_legacy' projection mode, before
-release.
+Remove together with the deprecated 'flat_legacy' projection mode.
 
 The checked-in ``test_data/gaia_legacy_outputs.npz`` was written by this
 script running against FlyStar's ``analysis.prepare_gaia_for_flystar`` and

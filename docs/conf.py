@@ -6,13 +6,9 @@
 # do not need to be installed) for the docs to build.
 
 import os
-import sys
 import datetime
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
+import tomllib
 
 # -- Project information ------------------------------------------------------
 

@@ -1,4 +1,3 @@
-import pdb
 import copy
 import warnings
 import numpy as np
@@ -7,7 +6,6 @@ from multiprocessing import Pool
 from astropy.time import Time
 from astropy.stats import sigma_clip
 from astropy.table import Table, Column
-from pandas.api.types import is_string_dtype
 from collections.abc import Iterable
 from flystar import motion_model
 
@@ -1669,9 +1667,11 @@ class StarTable(Table):
                 existing = self[param]
 
                 # Skip if identical
+                # Strings and objects (e.g. obsLocation) compare exactly;
+                # numbers to within rounding, NaN equal to NaN.
                 same = (
                     np.array_equal(existing, coldata)
-                    if is_string_dtype(existing)
+                    if np.asarray(existing).dtype.kind in 'USO'
                     else np.allclose(existing, coldata, equal_nan=True)
                 )
 
