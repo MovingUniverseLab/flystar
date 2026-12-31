@@ -1,7 +1,5 @@
 from flystar import transforms
 import numpy as np
-import pdb
-from astropy.modeling import models, fitting
 
 def test_evaluate_starlist_with_motion_model_input():
     """
@@ -48,25 +46,6 @@ def test_PolyTransform_init_no_guess():
     py_init = [ 10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
     
     t = transforms.PolyTransform(2, px_init, py_init)
-
-    return
-
-def compare_evaluate_errors():
-    px_init = [ 1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
-    py_init = [ 10.0, 20.0, 30.0, 40.0, 50.0, 60.0]
-    
-    foo = transforms.PolyTransform(2, px_init, py_init)
-
-    x = np.random.rand(100) * 1000
-    y = np.random.rand(100) * 1000
-    xe = np.abs(np.random.randn(100) * 0.1)
-    ye = np.abs(np.random.randn(100) * 0.1)
-
-    # xe_new1 = foo._evaluate_error2(x, y, xe, ye, foo.px.parameters)
-
-    xe_new2, ye_new2 = foo.evaluate_error(x, y, xe, ye)
-
-    # BROKEN
 
     return
 
@@ -214,49 +193,6 @@ def test_0th_order_poly():
     
     return
     
-# def test_legendre_conditioning():
-#     x_old = np.arange(0, 900, 50)
-#     y_old = np.arange(1, 901, 50)
-#     domain = [0, 1000]
-
-#     # 0.1 translation, 1.0 x-scale, 0.0 y-scale, no cross term (x*y)
-#     px_init_d = {'c0_0':0.1, 'c1_0':1.0, 'c0_1':0.0, 'c1_1':0.0}
-#     py_init_d = {'c0_0':0.5, 'c1_0':0.0, 'c0_1':1.0, 'c1_1':0.0}
-#     px_init = list(px_init_d.values())
-#     py_init = list(py_init_d.values())
-
-#     # Make the model and setup the domain of the input data.
-#     # This should be mapped onto a window of [-1, 1]; but I would expect
-#     # this mapping to only be internal to the model.
-#     foo = transforms.LegTransform(1, px_init, py_init, domain, domain, astropy_order=True)
-
-#     # Test #1: Check evaluation 
-#     x_new, y_new = foo.evaluate(x_old, y_old)
-    
-#     x_off, x_scl, y_off, y_scl = foo.convert_domain_to_scale_offset()
-#     x_new_exp = x_old + (px_init_d['c0_0'] / x_scl)
-#     y_new_exp = y_old + (py_init_d['c0_0'] / y_scl)
-    
-#     np.testing.assert_almost_equal(x_new, x_new_exp, 4)
-#     np.testing.assert_almost_equal(y_new, y_new_exp, 4)
-    
-#     return
-
-def test_legendre_errors():
-    
-    # Test #2: Check evaluate errors. They shouldn't change at all.
-    # xe_old = np.abs( np.random.randn(len(x_old)) * 0.1 )
-    # ye_old = np.abs( np.random.randn(len(x_old)) * 0.1 )
-
-    # xe_new, ye_new = foo.evaluate_error(x_old, y_old, xe_old, ye_old)
-
-    # np.testing.assert_almost_equal(xe_old, xe_new, 5)
-    # np.testing.assert_almost_equal(ye_old, ye_new, 5)
-    # pdb.set_trace()
-    
-    return
-
-
 def test_PolyTransform():
     # test the transformation
     x = np.random.uniform(low=0,high=1000,size=1000)
@@ -277,16 +213,10 @@ def test_PolyTransform():
     np.testing.assert_allclose(xref,x_trans,atol=0.3,rtol=1e-2)
     np.testing.assert_allclose(yref,y_trans,atol=0.3,rtol=1e-2)
     
-    for i in np.arange(len(x_trans)):
-        print(( '%5.4f %5.4f %5.4f %5.4f %5.4f %5.4f' %
-                    (x[i],x_trans[i],x_trans_err[i],y[i],y_trans[i],y_trans_err[i])))
-        
     return
 
 def test_LegTransform():
     # test the transformation
-    # x = np.random.uniform(low=0, high=1000, size=1000)
-    # y = np.random.uniform(low=0, high=1000, size=1000)
     x = np.arange(1, 1000, 1)
     y = np.arange(1000, 1, -1)
     x_err = np.random.normal(loc=0.0, scale=0.1, size=len(x))
@@ -321,24 +251,4 @@ def test_LegTransform():
     np.testing.assert_allclose(xref, x_trans, atol=0.1, rtol=1e-2)
     np.testing.assert_allclose(yref, y_trans, atol=0.1, rtol=1e-2)
     
-    return
-
-    
-
-def try_out_equation(order):
-    x = 1
-    y = 1
-    fmt = '{0:1s}  {1:1s}  {2:3s} {3:5s} {4:5s} {5:3s} {6:3s} {7:5s} {8:5s}'
-    print(fmt.format('i', 'j', 'i-j', 'i-j-1', 'i-j-2', 'j-1', 'j-2', 'term1', 'term2'))
-
-
-    # From dvx'/dx
-    for i in range(order+1):
-        for j in range(i+1):
-            term1 = (i-j) * (i-j-1) * x**(i-j-2) * y**j
-            term2 = (j) * (i-j) * x**(i-j-1) * y**(j-1)
-            
-            fmt = '{0:1d}  {1:1d}  {2:3d} {3:5d} {4:5d} {5:3d} {6:3d} {7:5.1f} {8:5.1f}'
-            print(fmt.format(i, j, i-j, i-j-1, i-j-2, j-1, j-2, term1, term2))
-
     return
