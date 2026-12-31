@@ -23,12 +23,15 @@ Projections:
     Scaled equirectangular: xi = (ra - ra_ref) cos(dec_ref),
     eta = dec - dec_ref (Eq. flat).
 ``'flat_legacy'``
-    TEMPORARY, removed before release. The same position math as ``'flat'``
-    (without wrapping the RA difference at 0/360 deg), kept so that the Gaia
-    ingestion functions can reproduce FlyStar's old outputs bit for bit.
-    The two flat modes differ only in how the callers treat proper motions
-    and errors.
+    Deprecated; it will be removed in a future release. The same position
+    math as ``'flat'`` (without wrapping the RA difference at 0/360 deg),
+    kept so that the Gaia ingestion functions can reproduce the outputs of
+    FlyStar before 1.0 bit for bit. The two flat modes differ only in how the
+    callers treat proper motions and errors. Using it raises a
+    ``DeprecationWarning``.
 """
+import warnings
+
 import numpy as np
 
 __all__ = ['PROJECTIONS', 'sky_to_plane', 'plane_to_sky', 'spherical_offsets',
@@ -36,7 +39,7 @@ __all__ = ['PROJECTIONS', 'sky_to_plane', 'plane_to_sky', 'spherical_offsets',
            'propagate_on_sky', 'correct_bright_pm']
 
 #: Allowed values of the ``projection`` keyword.
-#: 'flat_legacy' is temporary and will be removed before release.
+#: 'flat_legacy' is deprecated and will be removed in a future release.
 PROJECTIONS = ('gnomonic', 'flat', 'flat_legacy')
 
 # Conversions.
@@ -47,10 +50,37 @@ MAS2RAD = AS2RAD / 1.0e3
 
 def _check_projection(projection):
     """
-    Raise a ValueError for an unknown projection name.
+    Check a projection name, and warn that 'flat_legacy' is deprecated.
+
+    Parameters
+    ----------
+    projection : str
+        The ``projection`` keyword a public function was given.
+
+    Returns
+    -------
+    None
+
+    Raises
+    ------
+    ValueError
+        If ``projection`` is not one of ``PROJECTIONS``.
+
+    Notes
+    -----
+    Call it directly from the public function, so the warning's
+    ``stacklevel=3`` points at the user's call.
     """
     if projection not in PROJECTIONS:
         raise ValueError(f"projection must be one of {PROJECTIONS}, got {projection!r}")
+
+    # The pre-1.0 flat mode is kept for one more release.
+    if projection == 'flat_legacy':
+        warnings.warn("projection='flat_legacy' is deprecated and will be removed in a "
+                      "future release; use 'flat' or 'gnomonic' instead.",
+                      DeprecationWarning, stacklevel=3)
+
+    return None
 
 
 def _wrap180(angle_deg):
@@ -117,7 +147,7 @@ def sky_to_plane(ra, dec, ra_ref, dec_ref, projection='gnomonic'):
         ICRS coordinates of the projection center (tangent point) in degrees.
     projection : {'gnomonic', 'flat', 'flat_legacy'}, optional
         Projection to use (see the module docstring). Default 'gnomonic'.
-        'flat_legacy' is temporary and will be removed before release.
+        'flat_legacy' is deprecated and will be removed in a future release.
 
     Returns
     -------
@@ -140,8 +170,8 @@ def sky_to_plane(ra, dec, ra_ref, dec_ref, projection='gnomonic'):
     dec = np.asarray(dec, dtype=float)
 
     if projection == 'flat_legacy':
-        # TEMPORARY (removed before release): exactly the arithmetic of the
-        # old prepare_gaia_for_flystar / project_gaia, so results are
+        # Deprecated: exactly the arithmetic of the pre-1.0
+        # prepare_gaia_for_flystar / project_gaia, so results are
         # bit-for-bit identical.
         xi = (ra - ra_ref) * np.cos(np.radians(dec_ref)) * 3600.0
         eta = (dec - dec_ref) * 3600.0
@@ -220,7 +250,7 @@ def plane_to_sky(xi, eta, ra_ref, dec_ref, projection='gnomonic'):
         ICRS coordinates of the projection center (tangent point) in degrees.
     projection : {'gnomonic', 'flat', 'flat_legacy'}, optional
         Projection that built the plane. Default 'gnomonic'. 'flat' and
-        'flat_legacy' (temporary, removed before release) use the same
+        'flat_legacy' (deprecated) use the same
         inverse, Eq. (flatinv); 'gnomonic' uses Eq. (gnominv).
 
     Returns
@@ -286,7 +316,7 @@ def jacobian(ra, dec, ra_ref, dec_ref, projection='gnomonic'):
     ra_ref, dec_ref : float
         Projection center in degrees.
     projection : {'gnomonic', 'flat', 'flat_legacy'}, optional
-        Default 'gnomonic'.
+        Default 'gnomonic'. 'flat_legacy' is deprecated.
 
     Returns
     -------

@@ -27,13 +27,20 @@ concurrency:
 
 jobs:
   pytest:
-    name: pytest (Python ${{ matrix.python-version }})
+    name: pytest (Python ${{ matrix.python-version }}${{ matrix.deps == 'oldest' && ', oldest deps' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         python-version: ['3.11', '3.12', '3.13', '3.14']
+        deps: ['latest']
+        # Plus one job on the lowest supported versions of the dependencies
+        # (pyproject.toml). deps differs from the matrix value, so this adds a
+        # job instead of changing the 3.11 one.
+        include:
+          - python-version: '3.11'
+            deps: 'oldest'
     env:
       # Plotting code must not try to open a display.
       MPLBACKEND: Agg
@@ -53,6 +60,10 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e . pytest
+          if [ "${{ matrix.deps }}" = "oldest" ]; then
+            python -m pip install "numpy==1.24.*" "scipy==1.10.*" "astropy==5.3.*" "matplotlib==3.7.*"
+          fi
+          python -m pip list | grep -iE '^(numpy|scipy|astropy|matplotlib) '
 
       # Ask astropy where its download cache lives (and create it), rather
       # than hard-coding a path that depends on HOME and XDG settings.
@@ -65,7 +76,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ steps.astropy-cache.outputs.dir }}
-          key: astropy-cache-v1-${{ matrix.python-version }}
+          key: astropy-cache-v1-${{ matrix.python-version }}-${{ matrix.deps }}
 
       - name: Run tests
         run: python -m pytest flystar/tests -q -ra

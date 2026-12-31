@@ -40,8 +40,9 @@ def restrict_by_name(table1, table2):
             idx.append(i)
     Name = Name[idx]
 
-    idx1 = np.array([list(name1).index(i) for i in Name])
-    idx2 = np.array([list(name2).index(i) for i in Name])
+    # Integer dtype, so the indices stay valid even when no names match.
+    idx1 = np.array([list(name1).index(i) for i in Name], dtype=int)
+    idx2 = np.array([list(name2).index(i) for i in Name], dtype=int)
 
     return idx1, idx2, len(idx1)
 

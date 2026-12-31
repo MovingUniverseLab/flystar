@@ -6,21 +6,20 @@ authors = [{name="Jessica Lu", email="jlu.astro@berkeley.edu"},
            {name="Matt Hosek", email="mwhosek@astro.ucla.edu"}]
 license = "BSD-3-Clause"
 license-files = ["licenses/LICENSE.rst"]
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 dynamic = ["version"]
 
 # jplephem is required, not optional: astropy reaches for it whenever a
 # solar-system ephemeris is evaluated, which the Parallax motion model does, so
 # without it Parallax raises ModuleNotFoundError at runtime.
+# The lower bounds are the oldest versions CI tests (the "oldest" job in
+# .github/workflows/tests.yml, on Python 3.11); raise them together.
 dependencies = [
-    "numpy",
-    "astropy>=3.2",
-    "scipy",
-    "matplotlib",
+    "numpy>=1.24",
+    "scipy>=1.10",
+    "astropy>=5.3",
+    "matplotlib>=3.7",
     "tqdm",
-    "joblib",
-    "pandas",
-    "h5py",
     "jplephem",
 ]
 
@@ -29,11 +28,10 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Scientific/Engineering :: Astronomy",
 ]
 

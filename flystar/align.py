@@ -1,6 +1,5 @@
 import os
 import gc
-import pdb
 import copy
 import pickle
 import warnings
@@ -4292,6 +4291,11 @@ class MosaicToRef(MosaicSelfRef):
                 True if you want to use the reference list as more of an initial guess.
                 'periter' if you want to align all the starlists, then calculate the velocity.
 
+            With True, the first iteration refits each star from a single epoch once
+            the first starlist is in, so catalog motions are dropped and the other
+            starlists are aligned to a stationary reference. Use 'periter' to refine a
+            reference list that has motions.
+
             Note that this only impacts the stars that are in the original reference list... the
             newly identified stars that end up in ref_table will always be updated; but not always
             used for transformation fitting.
@@ -5698,10 +5702,6 @@ def add_rows_for_new_stars(ref_table, star_list, idx_list, motion_model_name='Fi
 
     return ref_table, idx_lis_new, idx_ref_new
 
-"""
-Functions specific to OB120169 moved to align_old_functions,py
-"""
-
 def calc_mag_avg_all_stars(d):
     """
     Add a flux-averaged magnitude column to a table of per-epoch magnitudes.
@@ -6201,8 +6201,7 @@ def write_transform(transform, starlist, reference, N_trans, deltaMag=0, restric
     return
 
 
-# Transform_from_file original version moved to align_old_functions.py
-# This version makes the transFile an object and uses transform_from_object
+# Reads the transFile into an object and uses transform_from_object.
 def transform_from_file(starlist, transFile):
     """
     Apply transformation from transFile to starlist. Returns astropy table with

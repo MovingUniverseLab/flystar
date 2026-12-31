@@ -19,6 +19,11 @@ from flystar.tests.generate_gaia_legacy_fixture import legacy_outputs
 test_dir = os.path.dirname(__file__)
 LEGACY_FILE = os.path.join(test_dir, 'test_data', 'gaia_legacy_outputs.npz')
 
+# 'flat_legacy' is deprecated; the tests that still exercise it on purpose
+# don't need to see the warning (test_flat_legacy_is_deprecated checks it).
+pytestmark = pytest.mark.filterwarnings(
+    "ignore:projection='flat_legacy' is deprecated:DeprecationWarning")
+
 CENTER = SkyCoord(CENTER_RA_STR, CENTER_DEC_STR, unit=(u.hourangle, u.deg))
 RA0, DEC0 = CENTER.ra.deg, CENTER.dec.deg
 
@@ -30,7 +35,7 @@ def prepare(gaia, proj, **kw):
                                                  projection=proj, **kw)
 
 
-# TEMPORARY: removed together with the 'flat_legacy' mode, before release.
+# Remove together with the deprecated 'flat_legacy' mode.
 def test_flat_legacy_bit_for_bit():
     """
     projection='flat_legacy' reproduces the outputs of the old
@@ -507,7 +512,7 @@ def test_startable_to_radec_epoch():
     np.testing.assert_allclose(out['ra_error'], np.sqrt(var), rtol=1e-3)
 
 
-# TEMPORARY: removed together with the 'flat_legacy' mode.
+# Remove together with the deprecated 'flat_legacy' mode.
 def test_startable_to_radec_flat_legacy():
     gaia = make_synthetic_gaia()
     tab = prepare(gaia, 'flat_legacy')
@@ -548,3 +553,30 @@ def test_startable_to_radec_needs_frame():
     ref = analysis.startable_to_radec(tab, **frame_of(tab))
     np.testing.assert_array_equal(out['ra'], ref['ra'])
     assert out.meta['parallax_ref'] == 'ssb'
+
+
+def test_flat_legacy_is_deprecated():
+    """
+    Every public entry point warns that 'flat_legacy' is deprecated, and the
+    warning points at the caller's line, not inside FlyStar.
+    """
+    gaia = make_synthetic_gaia()
+
+    # Gaia ingestion.
+    with pytest.warns(DeprecationWarning, match="flat_legacy") as rec:
+        tab = analysis.prepare_gaia_for_flystar(gaia, RA0, DEC0, projection='flat_legacy')
+    assert rec[0].filename == __file__
+    with pytest.warns(DeprecationWarning, match="flat_legacy") as rec:
+        analysis.project_gaia(gaia, 2020.0, RA0, DEC0, projection='flat_legacy')
+    assert rec[0].filename == __file__
+    with pytest.warns(DeprecationWarning, match="flat_legacy") as rec:
+        analysis.startable_to_radec(tab, **frame_of(tab))
+    assert rec[0].filename == __file__
+
+    # The projection functions themselves.
+    for func in (projection.sky_to_plane, projection.plane_to_sky, projection.jacobian):
+        with pytest.warns(DeprecationWarning, match="flat_legacy") as rec:
+            func(RA0, DEC0, RA0, DEC0, projection='flat_legacy')
+        assert rec[0].filename == __file__, func.__name__
+
+    return None

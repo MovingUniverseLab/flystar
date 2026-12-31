@@ -295,6 +295,10 @@ Which stars drive the fit
        absolute frame such as Gaia; ``True`` treats the reference as an initial
        guess.  'periter' updates only on the final list pass; 'atend' keeps
        original values everywhere.  See also update_ref_motion below.
+       ``True`` refits after *every* list, so in the first iteration each star
+       is refit from a single epoch once the first list is in: its catalog
+       motion is dropped and the remaining lists are aligned to a stationary
+       reference. Use ``'periter'`` to refine a catalog that has motions.
        In the output, catalog motion models survive only with ``False`` or
        for frozen stars; otherwise every catalog star gets the model its
        detections support, and a catalog ``Orbit`` with too few epochs is
@@ -358,7 +362,7 @@ catalog evolve freely::
 
     align_obj = MosaicToRef(
         ref_list=ref_list,
-        update_ref_orig=True,   # all other stars update normally
+        update_ref_orig='periter',   # all other stars update once per iteration
         ...
     )
 
@@ -844,8 +848,12 @@ The ``projection`` keyword chooses how the sphere is flattened:
        5 mas at 1' (17 mas at :math:`\delta_0 = +60^\circ`), growing as the
        square of the distance from the center.
    * - ``'flat_legacy'``
-     - FlyStar's old code path, kept bit for bit for regression testing only.
-       It will be removed before the next release; do not use it for new work.
+     - **Deprecated**, and will be removed in a future release. FlyStar's code
+       path before 1.0, kept bit for bit: proper motions are copied into the
+       plane unrotated, and ``x0_err`` carries the old
+       :math:`\sigma_{\alpha*}\cos\delta_0` error. It adds no ``ra``/``dec``
+       columns. Using it raises a ``DeprecationWarning``; use it only to
+       reproduce earlier results.
 
 Every table that :func:`~flystar.analysis.prepare_gaia_for_flystar` and
 :func:`~flystar.analysis.project_gaia` return records its frame in ``meta``:

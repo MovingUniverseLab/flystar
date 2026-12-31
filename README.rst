@@ -14,43 +14,33 @@ parallaxes, with uncertainties.
 Documentation
 -------------
 
-Two builds of the same source, both from the ``dev`` branch:
-
-* **Read the Docs** -- https://flystar.readthedocs.io/en/dev/
-  Rebuilt on every push, and keeps a version per branch under ``/en/<branch>/``.
-  Note that ``/en/latest/`` does not track ``dev`` and does not have these
-  pages.
-* **GitHub Pages** -- https://movinguniverselab.github.io/flystar/
-  A mirror without ads, built and published by ``.github/workflows/docs.yml``
-  on each push to ``dev`` that changes ``docs/`` or ``flystar/``. One version
-  only: whatever ``dev`` last published.
+https://flystar.readthedocs.io/ -- ``/en/stable/`` documents the latest
+release and ``/en/dev/`` the ``dev`` branch, rebuilt on every push. A mirror of
+the ``dev`` build without ads is at https://movinguniverselab.github.io/flystar/.
 
 Start with "Getting started" in the sidebar: Installation, then First
 alignment, which builds a synthetic four-epoch data set, aligns it, and checks
 the recovered positions and proper motions against the truth that went in.
 
-.. warning::
-
-   These describe the ``dev`` branch, whose motion-model framework does not
-   exist on ``main``. The API reference on both sites is generated from this
-   branch's source.
-
 Installation
 ------------
 
-Not on PyPI; install from the repository::
+From PyPI::
 
-    git clone https://github.com/MovingUniverseLab/flystar.git
-    cd flystar
-    pip install -e .
+    pip install flystar
 
 That pulls in the runtime dependencies listed in ``pyproject.toml``: numpy,
-scipy, astropy, matplotlib, pandas, joblib, tqdm, h5py and jplephem (which
-astropy needs for the JPL ephemeris behind the Parallax model). Python 3.9 or
-newer. Three further
+scipy, astropy, matplotlib, tqdm and jplephem (which astropy needs for the JPL
+ephemeris behind the Parallax model). Python 3.11 or newer. Three further
 packages are imported lazily and only needed for the features that use them --
 ``shapely``, ``astroquery`` and ``plotly`` -- grouped as an extra::
 
+    pip install 'flystar[optional]'
+
+To work on the code, install from the repository instead::
+
+    git clone https://github.com/MovingUniverseLab/flystar.git
+    cd flystar
     pip install -e '.[optional]'
 
 

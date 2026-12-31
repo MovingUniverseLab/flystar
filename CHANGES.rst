@@ -2,8 +2,48 @@
 Changelog
 =========
 
-Unreleased
-==========
+1.0.0 (unreleased)
+==================
+
+The first release on PyPI.
+
+Requirements and packaging
+--------------------------
+
+- Python 3.11 or later (was 3.9).
+- Minimum versions: numpy 1.24, scipy 1.10, astropy 5.3 and matplotlib 3.7.
+  CI now has a job that tests these versions on Python 3.11, beside the
+  latest versions on Python 3.11 to 3.14.
+- ``pandas``, ``joblib`` and ``h5py`` are no longer dependencies. Nothing
+  used ``h5py``; the joblib cache in ``flystar.parallax`` had been disabled,
+  and the one pandas call is now done with numpy.
+- Removed the unused modules ``flystar.template``, ``flystar.examples``,
+  ``flystar.align_old_functions`` and ``flystar.stitch_method2``.
+
+Gaia and the absolute frame
+---------------------------
+
+- New module ``flystar.projection``: projections between ICRS and a plane of
+  offsets about a projection center, the Jacobian that rotates proper motions
+  and their errors into that plane, propagation on the sky, and the Gaia
+  bright-star proper-motion correction.
+- ``analysis.prepare_gaia_for_flystar`` and ``analysis.project_gaia`` take
+  ``projection``. The default, ``'gnomonic'``, is a true tangent plane (FITS
+  ``TAN``), with proper motions and errors rotated into the plane and errors
+  that use Gaia's correlations. ``'flat'`` is a scaled equirectangular
+  projection. **This changes the default output**: before 1.0 these functions
+  copied proper motions into the plane unrotated. That code path is kept bit
+  for bit as ``projection='flat_legacy'``, which is deprecated and raises a
+  ``DeprecationWarning``; it will be removed in a future release.
+- Both functions take ``correct_bright_pm`` to apply the Gaia bright-star
+  proper-motion correction, and record the frame in the table's ``meta``
+  (``projection``, ``proj_ra0``, ``proj_dec0``, ``frame``, ``parallax_ref``,
+  ``data_release``, ``ref_epoch``, ``bright_pm_corrected``). The center may
+  be a ``SkyCoord``, degrees or sexagesimal strings.
+- New ``analysis.startable_to_radec`` converts an aligned table back to ICRS
+  ``ra``, ``dec``, ``pmra``, ``pmdec`` and ``parallax`` with errors, in Gaia's
+  column names and units. See "Getting to an absolute frame" in the alignment
+  docs.
 
 API changes to ``MosaicSelfRef`` and ``MosaicToRef``
 ----------------------------------------------------
@@ -145,6 +185,20 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   longer take ``name_prefer2``/``prefer2``; the nearest same-name candidate
   always wins.
 
+Documentation
+-------------
+
+- ``update_ref_orig=True`` is now documented as refitting the reference after
+  every starlist. In the first iteration each star is then refit from a single
+  epoch once the first list is in, so a catalog's motions are dropped and the
+  other lists are aligned to a stationary reference. Use ``'periter'`` to
+  refine a reference list that has motions. The behavior itself is unchanged.
+- The example notebooks run against the current API. The name-matching example
+  is rewritten. The OB150029 Gaia example runs end to end again: pass 2 ties
+  its transformations to the Gaia stars only, pass 3 uses
+  ``update_ref_orig='periter'``, and the result is converted back to RA and Dec
+  and compared with Gaia.
+
 Performance
 -----------
 
@@ -171,6 +225,10 @@ Performance
 
 Bug fixes
 ---------
+
+- ``starlists.restrict_by_name`` returns integer index arrays when no names
+  match. They were empty float arrays, which made
+  ``analysis.rename_after_flystar`` fail with ``IndexError``.
 
 - ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` now gives
   errors for the orbital elements of ``Orbit`` stars. They were all NaN,
@@ -235,7 +293,7 @@ Bug fixes
 0.1.0 (2026-08-26)
 ==================
 
-First release on PyPI.
+Published to TestPyPI only.
 
 FlyStar cross-matches and aligns stellar astrometry catalogues. It derives
 the transformations between a stack of starlists and a common reference

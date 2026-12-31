@@ -383,9 +383,10 @@ def prepare_gaia_for_flystar(gaia, ra, dec=None, targets_dict=None, match_dr_max
         'gnomonic' (default): tangent-plane projection, PMs and errors
         through J_g. 'flat': scaled equirectangular projection, PMs and
         errors through J_f (self-consistent flat frame). 'flat_legacy':
-        TEMPORARY, REMOVED BEFORE RELEASE -- the old code path bit for bit,
-        including unrotated proper motions and the x0_err = ra_error *
-        cos(dec0) bug; for regression tests only. It adds no ra/dec columns.
+        deprecated, and will be removed in a future release. It reproduces
+        FlyStar before 1.0 bit for bit, including unrotated proper motions
+        and the x0_err = ra_error * cos(dec0) bug, and adds no ra/dec
+        columns. Using it raises a DeprecationWarning.
 
     correct_bright_pm : bool, optional
         Apply the Cantat-Gaudin & Brandt (2021) bright-star proper-motion
@@ -406,9 +407,9 @@ def prepare_gaia_for_flystar(gaia, ra, dec=None, targets_dict=None, match_dr_max
     ra, dec = _parse_center(ra, dec)   # center in decimal degrees, ICRS
 
     if projection == 'flat_legacy':
-        # TEMPORARY -- REMOVED BEFORE RELEASE. The old code path, kept bit for
-        # bit (unrotated PMs and the x0_err = ra_error * cos(dec0) bug, which
-        # shrinks every x error by cos(dec0)) for regression tests.
+        # Deprecated. The pre-1.0 code path, kept bit for bit (unrotated PMs
+        # and the x0_err = ra_error * cos(dec0) bug, which shrinks every x
+        # error by cos(dec0)).
         if correct_bright_pm:
             raise ValueError("correct_bright_pm is not supported with projection='flat_legacy'.")
 
@@ -631,10 +632,10 @@ def project_gaia(gaia, epoch, ra, dec=None, projection='gnomonic', include_paral
     Optional Inputs
     ---------------
     projection : {'gnomonic', 'flat', 'flat_legacy'}, optional
-        As in prepare_gaia_for_flystar. 'flat_legacy' is TEMPORARY and
-        REMOVED BEFORE RELEASE: the old code path bit for bit (stars moved in
-        the plane by unrotated proper motions, no correlations, no parallax).
-        It ignores ``include_parallax``.
+        As in prepare_gaia_for_flystar. 'flat_legacy' is deprecated and will
+        be removed in a future release: the pre-1.0 code path bit for bit
+        (stars moved in the plane by unrotated proper motions, no
+        correlations, no parallax). It ignores ``include_parallax``.
 
     include_parallax : bool, optional
         Add each star's barycentric parallax displacement at ``epoch``
@@ -659,7 +660,7 @@ def project_gaia(gaia, epoch, ra, dec=None, projection='gnomonic', include_paral
     ra, dec = _parse_center(ra, dec)   # center in decimal degrees, ICRS
 
     if projection == 'flat_legacy':
-        # TEMPORARY -- REMOVED BEFORE RELEASE. The old code path, bit for bit.
+        # Deprecated. The pre-1.0 code path, bit for bit.
         if correct_bright_pm:
             raise ValueError("correct_bright_pm is not supported with projection='flat_legacy'.")
 
@@ -853,7 +854,7 @@ def startable_to_radec(tab, ra_ref, dec_ref=None, *, projection, x_ref=0.0, y_re
     projection : {'gnomonic', 'flat', 'flat_legacy'}
         Projection of the frame. Required, keyword only. For a Gaia frame,
         the reference list's ``meta['projection']``. For 'flat_legacy'
-        (TEMPORARY, removed before release) the proper motions are taken as
+        (deprecated) the proper motions are taken as
         unrotated (J = I), matching how that mode built them.
     x_ref, y_ref : float, optional
         Frame position of (ra_ref, dec_ref). Default (0, 0), the projection
@@ -926,7 +927,7 @@ def startable_to_radec(tab, ra_ref, dec_ref=None, *, projection, x_ref=0.0, y_re
 
     # K = J^-1 M maps frame quantities to (east, north) on the sky.
     if projection == 'flat_legacy':
-        # TEMPORARY: the legacy mode copied proper motions unrotated (J = I).
+        # Deprecated mode: it copied proper motions unrotated (J = I).
         jinv = np.broadcast_to(np.eye(2), (len(tab), 2, 2))
     else:
         jinv = np.linalg.inv(proj.jacobian(ra, dec, ra0, dec0, projection=projection))

@@ -2,18 +2,23 @@
 Installation
 ============
 
-FlyStar is not on PyPI; install it from the repository:
+Install FlyStar from PyPI:
+
+.. code-block:: bash
+
+   pip install flystar
+
+That pulls in the whole runtime set listed in ``pyproject.toml`` -- numpy,
+scipy, astropy, matplotlib, tqdm and jplephem (which astropy needs for the JPL
+ephemeris behind the Parallax model). Python 3.11 or newer.
+
+To work on the code, install from the repository instead:
 
 .. code-block:: bash
 
    git clone https://github.com/MovingUniverseLab/flystar.git
    cd flystar
    pip install -e .
-
-That pulls in the whole runtime set listed in ``pyproject.toml`` -- numpy,
-scipy, astropy, matplotlib, pandas, joblib, tqdm, h5py and jplephem (which
-astropy needs for the JPL ephemeris behind the Parallax model). Python 3.9 or
-newer.
 
 Three further packages are imported lazily, inside the functions that use them,
 so install them only if you want those features: ``shapely``
@@ -23,5 +28,5 @@ so install them only if you want those features: ``shapely``
 
 .. code-block:: bash
 
-   pip install -e '.[optional]'
+   pip install 'flystar[optional]'      # or, from a checkout: pip install -e '.[optional]'
 

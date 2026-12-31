@@ -1,30 +1,17 @@
 # Parallax calculation module for motion models involving parallax
 # Adapted from BAGLE's parallax.py
 
-import os
 import numpy as np
-from joblib import Memory
 from astropy.time import Time
 from astropy import units, units as u
 from astropy.coordinates import SkyCoord, get_body_barycentric, get_body_barycentric_posvel, solar_system_ephemeris, \
     CartesianRepresentation
-
-# FIXME: Do we still need this?
-# Setup a parallax cache
-try:
-    cache_dir = os.environ['PARALLAX_CACHE_DIR']
-except:
-    cache_dir = os.path.dirname(__file__) + '/parallax_cache/'
-cache_memory = Memory(cache_dir, verbose=0)
-# Default cache size is 1 GB
-cache_memory.reduce_size()
 
 # JPL ephemeris used by astropy for the observer's barycentric position.
 # DE440s matches the DE440/441 barycenter that JPL Horizons uses for
 # spacecraft (astropy's 'jpl' default, DE430, is offset by ~116 km).
 EPHEMERIS = 'de440s'
 
-# @cache_memory.cache()
 def parallax_in_direction(ra, dec, mjd, obsLocation='earth', pa=0.):
     """
     Calculate the parallax vector (parallax factors) in a given direction
