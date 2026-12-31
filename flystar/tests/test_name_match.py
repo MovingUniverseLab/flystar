@@ -116,6 +116,16 @@ def test_tiebreak_legacy_duplicate_claim_resolved_by_name():
     assert pairs(i1, i2) == {1: 0}
 
 
+def test_same_name_nearest_and_availability():
+    x2 = np.array([0.0, 0.3]); y2 = np.zeros(2)
+    n2 = np.array(["S0-2", "S0-2"])
+    j = match.same_name_candidates([0], np.array(["S0-2"]), n2, np.array([0.25]),
+                                   np.array([0.0]), x2, y2, 1.0)
+    assert j.tolist() == [1]
+    j = match.same_name_candidates([0], np.array(["S0-2"]), n2, np.array([0.25]),
+                                   np.array([0.0]), x2, y2, 1.0,
+                                   avail2=np.array([True, False]))
+    assert j.tolist() == [0]
 
 
 def test_duplicate_list_names_not_used():
@@ -138,6 +148,28 @@ def test_name_keys():
     assert align.ref_name_keys(t).tolist() == ["S0-6", "S0-35", "star_9", "1_ab"]
     keys = align.set_name_keys(np.array(["ab", "cd"]), [1], np.array(["S0-1234567"]))
     assert keys.tolist() == ["ab", "S0-1234567"]
+
+
+def test_set_name_keys_blanks_names_already_held():
+    """
+    A new row's key is blank when another row holds the name, or when the
+    name occurs twice among the new rows; other names are kept.
+    """
+    keys = np.array(["S0-2", "S0-3", "", ""], dtype="U8")
+
+    # Row 2 repeats an existing key; row 3 is new.
+    out = align.set_name_keys(keys, [2, 3], np.array(["S0-2", " S0-9"]))
+    assert out.tolist() == ["S0-2", "S0-3", "", "S0-9"]
+
+    # Two new rows with one name: neither gets it.
+    out = align.set_name_keys(keys, [2, 3], np.array(["S0-7", "S0-7"]))
+    assert out.tolist() == ["S0-2", "S0-3", "", ""]
+
+    # A blank existing key doesn't block an empty new name.
+    out = align.set_name_keys(np.array(["", ""]), [1], np.array(["S1-1"]))
+    assert out.tolist() == ["", "S1-1"]
+
+    return None
 
 
 def test_fix_name_match_dr_tol():
@@ -247,3 +279,181 @@ def test_bad_name_mode():
                     np.zeros(1), np.zeros(1), 1.0, names1=np.array(["a"]),
                     names2=np.array(["a"]), name_dr_tol=1.0, name_mode="x",
                     verbose=0)
+
+
+# --------------------------------------------------------------------------
+# End-to-end: name matching through MosaicSelfRef.fit / MosaicToRef.fit.
+# --------------------------------------------------------------------------
+def _name_match_lists(n=30, n_ep=3, offset=0.15, seed=7):
+    """
+    Build a reference list and per-epoch starlists for a name-match fit.
+
+    Every list carries the same stable names. Star 0 ('S0-2') sits at its
+    reference position in epoch 0 but is shifted by ``offset`` in x in every
+    later epoch, so it is beyond a dr_tol of 0.1 yet inside a
+    name_match_dr_tol of 0.3: only a name pair can join it to its reference
+    row.
+
+    Parameters
+    ----------
+    n : int, optional
+        Number of stars per list.
+    n_ep : int, optional
+        Number of epochs (starlists).
+    offset : float, optional
+        Shift of 'S0-2' in x in epochs 1 and later.
+    seed : int, optional
+        Random seed for positions, magnitudes and noise.
+
+    Returns
+    -------
+    ref : StarList
+        Reference list at the epoch-0 positions (for MosaicToRef).
+    lists : list of StarList
+        One starlist per epoch, with 'list_time' set in meta.
+    """
+    from flystar.starlists import StarList
+
+    rng = np.random.default_rng(seed)
+
+    # True positions and magnitudes, spread out so that no two stars are
+    # within name_match_dr_tol of each other.
+    x0 = rng.uniform(20, 180, n)
+    y0 = rng.uniform(20, 180, n)
+    m0 = rng.uniform(13, 19, n)
+    names = ['S0-2'] + [f'irs{i:02d}' for i in range(1, n)]
+    errs = dict(xe=np.full(n, .01), ye=np.full(n, .01), me=np.full(n, .01))
+
+    ref = StarList(name=names, x=x0, y=y0, m=m0, **errs)
+    ref.meta['list_time'] = 2020.0
+
+    lists = []
+    for ee in range(n_ep):
+        # Small positional noise in every epoch.
+        x = x0 + rng.normal(0, .005, n)
+        y = y0 + rng.normal(0, .005, n)
+
+        # Shift S0-2 off its reference position after the first epoch.
+        if ee > 0:
+            x[0] += offset
+
+        sl = StarList(name=names, x=x, y=y, m=m0 + rng.normal(0, .01, n), **errs)
+        sl.meta['list_time'] = 2020.0 + ee
+        lists.append(sl)
+
+    return ref, lists
+
+
+@pytest.mark.parametrize("mosaic", ["MosaicSelfRef", "MosaicToRef"])
+def test_mosaic_fit_with_name_match(mosaic):
+    """
+    name_match must work through a full fit() for both mosaic classes.
+
+    MosaicToRef.fit overrides MosaicSelfRef.fit, so the 'name_key' column
+    that MosaicSelfRef.fit builds before its iteration loop must also exist
+    in MosaicToRef.fit; otherwise the first starlist raises
+    ``KeyError: 'name_key'``. Beyond not crashing, the name pairing must
+    take effect: S0-2, shifted beyond dr_tol in later epochs, ends up as a
+    single row detected in every epoch, while without name_match it splits
+    into two rows.
+    """
+    ref, lists = _name_match_lists()
+    n, n_ep = len(ref), len(lists)
+    kw = dict(dr_tol=[0.1, 0.1], dm_tol=[1, 1], outlier_tol=[None, None],
+              motion_models=['Fixed'], init_guess_mode='name', verbose=0)
+
+    def run(**extra):
+        # Fresh copies each run: fit() modifies the input lists.
+        star_lists = [sl.copy() for sl in lists]
+        if mosaic == 'MosaicToRef':
+            msc = align.MosaicToRef(ref.copy(), star_lists, **kw, **extra)
+        else:
+            msc = align.MosaicSelfRef(star_lists, **kw, **extra)
+        msc.fit()
+
+        return msc.ref_table
+
+    # Control: without names, S0-2's later epochs miss its reference row
+    # and are added as a separate star. This checks that the setup really
+    # needs name matching.
+    tab = run()
+    keys = align.ref_name_keys(tab)
+    assert len(tab) == n + 1
+    assert sorted(tab['n_detect'][keys == 'S0-2'].tolist()) == [1, n_ep - 1]
+
+    # With names, S0-2 is paired by name in every epoch: no extra row.
+    tab = run(name_match=True, name_match_dr_tol=0.3)
+    assert 'name_key' in tab.colnames
+    keys = np.asarray(tab['name_key']).astype(str)
+    assert len(tab) == n
+    assert tab['n_detect'][keys == 'S0-2'].tolist() == [n_ep]
+
+    return None
+
+
+@pytest.mark.parametrize("mosaic", ["MosaicSelfRef", "MosaicToRef"])
+def test_mosaic_fit_named_star_rejoins_original_row(mosaic):
+    """
+    Through a full fit, a named star rejoins its original row, not a nearer
+    row added for the same name earlier in the run.
+
+    Parameters
+    ----------
+    mosaic : str
+        'MosaicSelfRef' or 'MosaicToRef'.
+
+    Returns
+    -------
+    None
+
+    Notes
+    -----
+    S0-2 is at its reference position in epoch 0. In epoch 1 it is 0.5 off,
+    beyond name_match_dr_tol (0.3), so it gets an added row. That row's
+    name_key is blank, because the original row already holds 'S0-2'. In
+    epoch 2 it is 0.28 off: nearer the added row (0.22 away), but only the
+    original row carries the name, so it pairs there and the original row
+    holds epochs 0 and 2.
+    """
+    ref, lists = _name_match_lists(offset=0.0)
+    n_ep = len(lists)
+    x_ref = ref['x'][0]
+
+    # Place S0-2 per epoch: on its row, far off, then nearer the added row.
+    lists[1]['x'][0] = x_ref + 0.5
+    lists[2]['x'][0] = x_ref + 0.28
+
+    kw = dict(dr_tol=[0.1], dm_tol=[1], outlier_tol=[None],
+              motion_models=['Fixed'], init_guess_mode='name', verbose=0,
+              name_match=True, name_match_dr_tol=0.3)
+
+    # Fresh copies: fit() modifies the input lists.
+    star_lists = [sl.copy() for sl in lists]
+    if mosaic == 'MosaicToRef':
+        msc = align.MosaicToRef(ref.copy(), star_lists, **kw)
+    else:
+        msc = align.MosaicSelfRef(star_lists, **kw)
+    msc.fit()
+    tab = msc.ref_table
+
+    # Only the original row carries the key 'S0-2'.
+    keys = np.asarray(tab['name_key']).astype(str)
+    rows = np.flatnonzero(keys == 'S0-2')
+    assert len(rows) == 1
+    orig = rows[0]
+    assert tab['ref_orig'][orig]
+
+    # The added row is named after S0-2 but has a blank key.
+    names = np.char.strip(np.asarray(tab['name']).astype(str))
+    added = np.flatnonzero(names == '1_S0-2')
+    assert len(added) == 1
+    added = added[0]
+    assert keys[added] == ''
+
+    # The original row holds epochs 0 and 2; the added row only epoch 1.
+    detected = np.isfinite(tab['x'])
+    assert detected[orig].tolist() == [True, False, True]
+    assert detected[added].tolist() == [False, True, False]
+    assert n_ep == 3
+
+    return None

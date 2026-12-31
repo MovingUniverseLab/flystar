@@ -118,6 +118,7 @@ Where to go next
    :caption: Project
 
    contributors
+   benchmark_alignment
 
 .. toctree::
    :maxdepth: 1

@@ -49,10 +49,156 @@ API changes to ``MosaicSelfRef`` and ``MosaicToRef``
   nearest candidate in position was also its nearest in magnitude, which in
   crowded fields discarded good matches and split one star into several
   reference rows. Pass ``matching='legacy'`` to reproduce earlier results.
+- ``calc_bootstrap_errors`` is faster, with the same errors for the same
+  ``seed``: it computes the reference positions once instead of in every
+  iteration, and transforms only the detections. ``processes``, which had
+  no effect here, now runs that many iterations at once, in threads; the result
+  does not depend on it. It helps with ``calc_vel_in_bootstrap=True``.
+- Removed ``chunksize`` and ``mp_star_threshold`` from ``fit``,
+  ``calc_bootstrap_errors`` and the other functions in ``align``. They had no
+  effect on alignment. ``StarTable.fit_motion_models`` still has them, for
+  ``bootstrap > 0``.
+- New option ``keep_ref_orig`` (``False``, ``'footprint'`` or ``True``):
+  which reference rows survive the cleanup that removes rows with no
+  detections. Before, every such row was removed, so a catalog star that a
+  refit pulled off its position was lost for good. With the option on, a kept
+  row gets its catalog values back between iterations, and in the output it
+  has ``n_detect = 0`` and is ``Empty`` unless ``update_ref_orig=False`` or
+  the star is frozen. ``'footprint'`` keeps only the rows inside the union of
+  the convex hulls of the lists' transformed detections. The default is
+  ``'footprint'`` for ``MosaicToRef``, so catalog stars inside the lists'
+  footprint that no list detects now stay in the output; pass
+  ``keep_ref_orig=False`` for the earlier output. ``MosaicSelfRef`` defaults
+  to ``False``. Every cleanup is now recorded: ``self.removed_rows`` lists
+  the removed rows by name, and ``ref_table.meta`` carries the counts
+  (``n_removed_rows``, ``n_removed_ref_orig``, ``n_kept_ref_orig``).
+- ``MosaicToRef``: catalog motion models now reach the output only with
+  ``update_ref_orig=False``, or for frozen stars (``update_ref_motion`` False).
+  With ``True``, ``'periter'`` or ``'atend'``, the final pass also demotes a
+  held model on a catalog star with too few epochs to fit it, such as an
+  unfrozen ``Orbit`` with catalog elements, which before came out unchanged.
+  To keep a catalog orbit, freeze that star. The new boolean output column
+  ``motion_model_from_ref`` is True on the rows whose motion model is the
+  input's (in ``MosaicSelfRef``, the frozen rows). ``fit_motion_models`` and
+  ``update_ref_table_aggregates`` take a matching ``demote_held`` row mask.
+- The final re-match no longer drops detections silently. Every detection
+  left out is recorded in ``self.dropped_detections`` (list, row in the list,
+  name, transformed position and magnitude, and reason), and
+  ``ref_table.meta`` counts, per list, the matched, new and dropped
+  detections by reason (``final_n_matched``, ``final_n_new_unmatched``,
+  ``final_n_new_ambiguous``, ``final_n_dropped_unmatched``,
+  ``final_n_dropped_ambiguous``).
+- New options for unpaired detections on ``MosaicSelfRef`` and
+  ``MosaicToRef``: ``final_unmatched`` and ``final_ambiguous`` (``'drop'``,
+  the default, or ``'new_row'``) for the final re-match, and ``ambiguous``
+  (``'new_row'``, the default, or ``'drop'``) for the iterations. The
+  defaults reproduce earlier output. Final-pass rows are added list by list,
+  so a star seen in several lists gets one row; rows from ambiguous detections
+  are marked in the new column ``from_ambiguous``. ``ambiguous='drop'`` stops
+  ambiguous detections from becoming duplicate rows during the iterations.
+- ``match.match``, ``match.match_chi2`` and ``match.match_name_override``
+  take ``return_status=False``. With ``True`` they also return, per
+  catalog-1 star, ``'matched'``, ``'ambiguous'`` (a candidate passed the
+  tolerances but no match was kept) or ``'unmatched'``.
+- A starlist's ``w`` column is now read: a per-detection transformation
+  weight, finite and ``>= 0``. ``w == 0`` takes the detection out of every
+  step of that list's transformation (initial guess, transformation match,
+  outlier rejection, fit and bootstrap); ``w > 0`` multiplies the
+  ``trans_weights`` weight. The docstrings had long described this, but the
+  column was only copied into ``ref_table``. A starlist's own
+  ``use_in_trans`` column, which was ignored, is now an alias for ``w`` in
+  {0, 1}, so runs whose starlists carry it change. When any list has either
+  column, ``ref_table`` gets a per-list ``w`` column with each matched
+  detection's weight. Runs without them are unchanged.
+- New options for choosing motion models, on ``MosaicSelfRef``,
+  ``MosaicToRef`` and ``StarTable.fit_motion_models``: ``min_epochs`` and
+  ``min_baseline`` (per-run dicts from model name to a minimum number of
+  epochs or a minimum time span), and ``model_selection`` (``'count'``, the
+  default, or ``'bic'``). With ``'bic'`` each star is fit with every model the
+  epoch and baseline checks allow and keeps the one with the lowest
+  :math:`\chi^2_x + \chi^2_y + k \ln(2N)`; the choice goes to the new
+  column ``motion_model_selected`` and each candidate's value to
+  ``bic_<model>``. ``model_selection_at`` (``'iteration'``, the default, or
+  ``'final'``) sets where the mosaics compare models: after each iteration's
+  last list and in the final pass, or only in the final pass; between those
+  points the last choice caps the model. ``calc_bootstrap_errors`` reuses the
+  final choice. ``MotionModel.required_epochs`` takes the ``min_epochs`` dict.
+  The defaults reproduce earlier output.
+- The iterations now carry only the starlist columns the alignment uses
+  (``name``, ``x``, ``y``, ``m``, their errors, ``t``, ``w``,
+  ``use_in_trans``, ``n_detect`` and the motion-model columns). The
+  reference list's other columns are added to ``ref_table`` at the end of
+  ``fit()``, filled per list through ``idx_in_list``, with the same values
+  and placeholders as before, but after the other columns. An
+  ``iter_callback`` no longer sees them during the iterations, only in its
+  last call. The new option ``keep_columns`` (``None``, a list of names, or
+  ``'all'``) adds columns to the working set or carries every column as
+  before.
+- With name matching on, a row added during a run gets a blank
+  ``name_key`` when another row already holds that name, so each name is
+  the key of at most one row. Before, a named detection that missed its own
+  row (for example, beyond ``name_match_dr_tol``) became an added row with
+  the same key, and later detections of the star could pair with that row
+  instead, splitting the star across rows. The added row is now matched by
+  position only. ``match.match``, ``match.match_chi2``,
+  ``match.match_name_override`` and ``match.same_name_candidates`` no
+  longer take ``name_prefer2``/``prefer2``; the nearest same-name candidate
+  always wins.
+
+Performance
+-----------
+
+- Measured against the code before these changes, on 35-list mosaics of
+  10\ :sup:`4`–10\ :sup:`5` stars, the Roman F146 stack and the OB150029
+  Gaia example (see :doc:`benchmark_alignment`). With default settings,
+  runtime is within ±3% and peak memory is the same or lower everywhere,
+  except that lists with extra columns are now faster and smaller: 12% faster
+  and 10% less memory with 20 extra columns at 10\ :sup:`4` stars per list,
+  14% less memory on the F146 stack. Each new
+  option's cost is in its docstring: at most 11% more runtime, except that
+  ``'new_row'`` for the final re-match grows memory with the rows it adds.
+- The output changes with default settings come from the stale-motion fix
+  below (positions and motions of most stars, and about 1% more rows on the
+  synthetic mosaics), unique names, and the new ``motion_model_from_ref``
+  column. On synthetic data with known truth, the fix cuts the median
+  velocity error by 3–11×.
+- ``fit`` now calls ``gc.freeze()`` when it starts and ``gc.unfreeze()``
+  before it returns, so the ``gc.collect()`` after each starlist skips the
+  objects that already existed, such as imported modules. Outputs are
+  unchanged. Runtime fell by 10–25% on the synthetic mosaics and 5–11% on
+  the Galactic Center AO and speckle run. A fit that raises leaves those
+  objects frozen until ``gc.unfreeze()`` is called.
 
 Bug fixes
 ---------
 
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` now gives
+  errors for the orbital elements of ``Orbit`` stars. They were all NaN,
+  because the fits did not get the starting elements. If an orbit fit fails in
+  any iteration, that star's errors are NaN.
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
+  refits stars whose motion the fit held (``update_ref_motion`` False). Their
+  ``<param>_err_boot`` is NaN, since none of their motion parameters were fit;
+  their ``xe_boot``, ``ye_boot`` and ``me_boot`` are computed as before.
+  Frozen stars of every model had been refit in each draw, and frozen
+  ``Orbit`` stars got orbital-element errors.
+- ``calc_bootstrap_errors`` can be called again on the same object. It had
+  failed with ``ValueError`` because its columns already existed; a repeat
+  call now replaces them and removes ``<param>_err_boot`` columns it does not
+  recompute. With ``update_errors=True``, a repeat call keeps the first
+  ``xe_list`` (``ye_list``, ``me_list``) and adds the new bootstrap error to
+  it, instead of to the previous total.
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
+  fails with ``KeyError`` when an iteration leaves no star with one of the
+  motion models (e.g. ``'pi'`` with few ``Parallax`` stars). A star that loses
+  its model in any iteration gets NaN errors, as before.
+- ``fit`` no longer fails with ``ValueError`` when a new star is added to the
+  reference table after an ``Orbit`` star has been fit.
+- ``calc_bootstrap_errors`` with ``calc_vel_in_bootstrap=True`` no longer
+  fails with ``UnboundLocalError`` when the run's ``fixed_params_dict`` holds
+  ``'t0'``. Each draw now holds t0 at the star's output ``t0`` in every case.
+  With ``boot_epochs_min > 0``, per-star arrays in ``fixed_params_dict`` are
+  cut to the bootstrapped rows, so they stay matched to the right stars.
 - In the iterations after the first, a reference star refit from a single
   epoch no longer keeps an inconsistent position. The fast path that
   averages such stars (``combine_lists_xym``) set ``x0``/``y0`` to the new

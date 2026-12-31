@@ -5,6 +5,9 @@ import copy
 import pickle
 import warnings
 import datetime
+import functools
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import re
 import matplotlib.pyplot as plt
@@ -15,6 +18,130 @@ from flystar import startables
 from flystar.startables import StarTable
 from astropy.table import Table, Column, vstack
 from astropy.utils.exceptions import AstropyUserWarning
+
+
+# Columns the alignment reads or writes, besides the motion-model parameters
+# (and names ending in '_orig' or starting with 'bic_').
+ALIGNMENT_COLUMNS = ('name', 'x', 'y', 'm', 'xe', 'ye', 'me', 't', 'w', 'use_in_trans',
+                     'n_detect', 'n_detect_list', 'detect', 'n_params', 'm0', 'm0_err',
+                     'motion_model_input', 'motion_model_used', 'motion_model_selected',
+                     'motion_model_from_ref', 'update_ref_motion', 'used_in_trans',
+                     'idx_in_list', 'name_key', 'ref_orig', 'from_ambiguous', 'chi2_x',
+                     'chi2_y')
+
+
+def alignment_columns(colnames, keep_columns=None):
+    """
+    Split column names into those the alignment carries and the rest.
+
+    Parameters
+    ----------
+    colnames : list of str
+        Column names, in table order.
+    keep_columns : list of str or None, optional
+        Extra names to carry. By default None.
+
+    Returns
+    -------
+    working : list of str
+        The names the alignment carries, in table order: ALIGNMENT_COLUMNS,
+        every motion-model parameter (with errors and fixed values), names
+        ending in ``_orig`` or starting with ``bic_``, and keep_columns.
+    extra : list of str
+        The other names, in table order.
+    """
+    # Every name FlyStar reads or writes.
+    known = set(ALIGNMENT_COLUMNS)
+    known |= set(motion_model.all_motion_model_param_names(with_errors=True,
+                                                           with_fixed=True))
+    if keep_columns:
+        known |= set(keep_columns)
+
+    working = [name for name in colnames
+               if (name in known) or name.endswith('_orig') or name.startswith('bic_')]
+    extra = [name for name in colnames if name not in working]
+
+    return working, extra
+
+
+def trim_to_alignment_columns(star_list, keep_columns=None):
+    """
+    A copy of a starlist with only the columns the alignment carries.
+
+    Parameters
+    ----------
+    star_list : StarList
+        The list to trim. Not modified.
+    keep_columns : list of str or None, optional
+        Extra names to carry. By default None.
+
+    Returns
+    -------
+    StarList
+        ``star_list`` itself if it has nothing to drop; otherwise a new
+        table sharing the kept columns' data, with the same meta.
+    """
+    _, extra = alignment_columns(star_list.colnames, keep_columns)
+    if len(extra) == 0:
+        return star_list
+
+    # A new table over the same column data, minus the extras.
+    trimmed = star_list.__class__(star_list, copy=False)
+    trimmed.remove_columns(extra)
+
+    return trimmed
+
+
+def _carry_alignment_columns(fit_method):
+    """
+    Run a fit() on starlists trimmed to the alignment columns.
+
+    Parameters
+    ----------
+    fit_method : function
+        MosaicSelfRef.fit or MosaicToRef.fit. It must call
+        ``self.restore_columns(add_to_ref_table=True)`` once the final
+        pass is done.
+
+    Returns
+    -------
+    function
+        The wrapped fit: it trims the lists before the fit and, if the
+        fit raises, puts the full lists back.
+    """
+    @functools.wraps(fit_method)
+    def wrapper(self, *args, **kwargs):
+        self.trim_columns()
+        try:
+            out = fit_method(self, *args, **kwargs)
+        finally:
+            # A no-op after a fit that restored the columns itself.
+            self.restore_columns()
+        return out
+
+    return wrapper
+
+
+def _ordered_thread_map(fn, iterable, n_threads):
+    """
+    fn(item) for each item of iterable, in order, `n_threads` at a time.
+
+    Runs in threads: numpy releases the GIL in its array operations, the
+    threads share the arrays, and, unlike with processes, a script without an
+    ``if __name__ == '__main__'`` guard works on every platform. At most
+    2 * n_threads results wait to be used, so memory stays bounded.
+    """
+    if n_threads == 1:
+        yield from map(fn, iterable)
+        return
+    with ThreadPoolExecutor(max_workers=n_threads) as pool:
+        pending = deque()
+        for item in iterable:
+            pending.append(pool.submit(fn, item))
+            if len(pending) >= 2 * n_threads:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
 
 
 class MosaicSelfRef(object):
@@ -121,6 +248,9 @@ class MosaicSelfRef(object):
             name_match=False,
             name_match_dr_tol=None,
             name_match_exclude=('star',),
+            ambiguous='new_row',
+            final_unmatched='drop',
+            final_ambiguous='drop',
             # Transformation parameters
             trans_class=transforms.PolyTransform,
             trans_args={'order': 1},
@@ -139,8 +269,14 @@ class MosaicSelfRef(object):
             fixed_params_dict=None,
             vel_weights='var',
             absolute_sigma=True,
+            min_epochs=None,
+            min_baseline=None,
+            model_selection='count',
+            model_selection_at='iteration',
             # Advanced options
             inherit_n_detect=True,
+            keep_ref_orig=False,
+            keep_columns=None,
             iter_callback=None,
             save_path=None,
             save_plot=True,
@@ -158,17 +294,28 @@ class MosaicSelfRef(object):
             An array or list of flystar.starlists.StarList objects (which are Astropy Tables).
             There should be one for each starlist and they must contain 'x', 'y', and 'm' columns.
 
-            Note that there is an optional weights column called 'w'. If this column exists
-            in any of the lists, it will be queried to determine if an individual star can be
-            used to derive the transformations between starlists. This is the most flexible way
-            to allow you to determine, as a function of time and star, which ones are good enough
-            in the transformation. Note that just because it can be used (i.e. w_in=1),
-            doesn't meant that it will be used. The mag limits and outliers still take precedence.
-            Note also that the weights that go into the transformation are
+            Each starlist may carry a per-detection weight column 'w' (finite,
+            >= 0). It decides, epoch by epoch, which detections help derive that
+            list's transformation, and how much:
 
-                star_list['w'] * ref_list['w'] * weight_from_keyword (see the weights parameter)
+            w == 0
+                The detection takes no part in the transformation: not in the
+                initial guess, the transformation match, the outlier
+                rejection, the fit or the bootstrap. It is still matched and
+                averaged into the output.
+            w > 0
+                The detection may be used, and its fit weight is
+                w * weight_from_keyword (see trans_weights).
 
-            for those stars not trimmed out by the other criteria.
+            A list without 'w' has w = 1 everywhere. A starlist's own
+            'use_in_trans' column is an alias for w in {0, 1}: False means
+            w = 0. With both columns, the weight is w where use_in_trans is
+            True and 0 where it is False. A usable detection can still be left
+            out by mag_lim or the outlier rejection. There is no reference-side
+            w: reference stars are selected by the reference table's
+            'use_in_trans', as before. When any list has 'w' or 'use_in_trans',
+            ref_table carries each matched detection's weight in a per-list
+            'w' column.
         starlist_vertices : list or array, optional
             A list or array of polygon vertices coordinates for each starlist. Initial guess will only use stars in overlapping regions defined by these polygons.
             Shape of (N_lists, N_vertices, 2) in the format of [[x1, y1], [x2, y2], ..., [xN, yN]] for each starlist, by default None
@@ -231,7 +378,9 @@ class MosaicSelfRef(object):
             leave ambiguous. See match.match, Notes. Names starting with any
             string in ``name_match_exclude`` are anonymous. Rows added during
             the alignment keep their plain starlist name in a 'name_key'
-            column, so later lists can match them by name. Name pairs enter
+            column, so later lists can match them by name; if another row
+            already holds that name, the key is blank and the row is matched
+            by position only. Name pairs enter
             the transformation only for use_in_trans rows, and are still
             subject to outlier rejection. By default False (positions and
             magnitudes only; output unchanged).
@@ -243,6 +392,33 @@ class MosaicSelfRef(object):
         name_match_exclude : tuple of str, optional
             Name prefixes that mark a star as anonymous, by default
             ('star',).
+        ambiguous : {'new_row', 'drop'}, optional
+            What the iterations do with an ambiguous detection: one that had
+            a reference candidate inside dr_tol (and dm_tol), but was matched
+            to none, because no candidate won clearly or its candidate went
+            to another detection (see the status of :func:`match.match`).
+            'new_row' (default, the earlier behavior) adds it as a new row,
+            like an unmatched detection; such rows can duplicate an existing
+            star. 'drop' leaves it out of this list's rows for the iteration.
+            Unmatched detections, with no candidate, always become new rows
+            in the iterations: that is how stars missing from the reference
+            are found.
+        final_unmatched : {'drop', 'new_row'}, optional
+            What the final re-match (:meth:`match_lists`) does with a
+            detection that has no reference candidate. 'drop' (default, the
+            earlier behavior) leaves it out of the output and records it in
+            ``self.dropped_detections``. 'new_row' adds a row for it, right
+            after its list is matched, so later lists can match the same
+            star to that row: a star found in several lists gets one row.
+        final_ambiguous : {'drop', 'new_row'}, optional
+            The same for an ambiguous detection in the final re-match. 'drop'
+            (default) records it in ``self.dropped_detections``; 'new_row'
+            adds a row for it and marks it in the boolean column
+            ``from_ambiguous``, since such a row may split an existing star.
+            Cost of 'new_row' for both (35-list mosaics, see
+            docs/benchmark_alignment.rst): 5-11% more runtime; memory grows
+            with the rows added (2x on a crowded field where the final pass
+            added 14,000 rows to 10,000).
         trans_class : transforms.Transform2D object (or subclass), optional
             The transform class that will be used to when deriving the optimal
             transformation parameters between each list and the reference list, by default transforms.PolyTransform.
@@ -350,6 +526,43 @@ class MosaicSelfRef(object):
         vel_weights : str, optional
             Either 'var' (def) or 'std', depending on whether you want to weight the motion model
             fits by the variance or standard deviation of the position data, by default 'var'.
+        min_epochs : dict or None, optional
+            Per-run minimum number of distinct epochs before a model is
+            chosen, from model name to count, e.g. {'Parallax': 4}. A model
+            left out uses its class attribute (MotionModel.min_epochs). Not
+            for 'Empty' or 'Fixed'. By default None.
+        min_baseline : dict or None, optional
+            Per-run minimum time span of a star's detections before a model
+            is chosen, from model name to span in the units of t, e.g.
+            {'Linear': 1.0, 'Acceleration': 4.0}. A star below it is demoted
+            like a star with too few epochs (a held Orbit is not). Not for
+            'Empty' or 'Fixed'. By default None (no baseline gate). Costs
+            under 7% runtime on 35-list mosaics; on lists spanning a fraction
+            of the motion's time scale it can save much more, by keeping
+            Linear fits from fragmenting the mosaic.
+        model_selection : {'count', 'bic'}, optional
+            How each star's motion model is chosen. 'count' (default): the
+            most complex model its epochs (and min_baseline) support. 'bic':
+            at the selection points set by model_selection_at, each star is
+            fit with every model those checks allow and keeps the one with
+            the lowest BIC = chi2_x + chi2_y + k ln(2N) (k fit parameters, N
+            valid epochs); motion_model_input stays a ceiling. The choice is
+            written to 'motion_model_selected' and each candidate's BIC to
+            'bic_<model>'. Requires xe and ye. With vel_weights='std' the
+            chi2 is not on its usual scale, so BIC differences are not
+            calibrated. The bootstrap reuses the final choice and does not
+            compare models again, so its errors leave out the uncertainty in
+            the choice. Cost on 35-list mosaics: 4-7% more runtime with
+            model_selection_at='iteration', 0-4% with 'final'; no change in
+            memory or in the bootstrap's runtime.
+        model_selection_at : {'iteration', 'final'}, optional
+            With model_selection='bic', where models are compared: the
+            per-list updates inside an iteration always use the count rule.
+            'iteration' (default): after the last list of each iteration and
+            in the final pass; between those points, the per-list updates
+            treat 'motion_model_selected' as a ceiling, so the choice reaches
+            the matching. 'final': only in the final pass. The comparison is
+            not capped by an earlier choice. By default 'iteration'.
         absolute_sigma : bool, optional
             Controls how x0_err/y0_err/m0_err (and Linear/Acceleration/
             Parallax's own fit_param_errs) are computed, for every star
@@ -377,6 +590,52 @@ class MosaicSelfRef(object):
             raw detections it represents, however many alignment layers deep.
             Starlists without their own 'n_detect' still contribute 1 per
             detection, same as when this is False. By default True.
+        keep_ref_orig : bool or 'footprint', optional
+            Which rows of the reference list (``ref_orig``) survive the
+            cleanup that removes rows with no detections, after each
+            iteration and after the final pass.
+
+            False
+                Remove them like any other row (the earlier behavior).
+            'footprint'
+                Keep those whose reference position falls inside the lists'
+                footprint: the union of the convex hulls of each list's
+                detections, transformed into the reference frame. Rows
+                outside every list are removed.
+            True
+                Keep all of them.
+
+            During the iterations a kept row with no detections gets its
+            reference-list values back (position, magnitude and motion
+            model), so the next pass matches against the reference rather
+            than against a refit with no data. In the final catalog it has
+            ``n_detect = 0`` and is ``Empty``, with NaN parameters and
+            infinite errors, unless it is frozen (``update_ref_motion``
+            False). Rows whose names repeat in the reference list are kept
+            but not restored. By default False. On 35-list mosaics either
+            setting costs under 4% runtime.
+
+            Every cleanup is recorded: ``self.removed_rows`` holds one entry
+            per cleanup (the stage, and the removed rows' names and
+            ``ref_orig`` flags), and ``ref_table.meta`` holds the counts in
+            'n_removed_rows', 'n_removed_ref_orig' and 'n_kept_ref_orig',
+            one value per cleanup.
+        keep_columns : None, 'all' or list of str, optional
+            Which starlist columns the iterations carry. By default (None),
+            only the columns the alignment uses: name, x, y, m, xe, ye, me,
+            t, w, use_in_trans, n_detect, the motion-model columns and the
+            columns FlyStar writes itself. The reference list's other
+            columns are added to ref_table at the end of fit(), per list,
+            filled through 'idx_in_list': the values and the placeholders
+            for undetected stars are the same as when they are carried, but
+            the columns come after the others, and an iter_callback sees
+            them only in its last call (after the final pass). Leaving them
+            out saves memory and time when the lists have many columns. A
+            list of names adds those columns to the working set, for example
+            columns an iter_callback reads. 'all' carries every column
+            through the iterations, as before; with 20 extra columns on 35
+            lists that costs 15% more runtime and memory at 10^4 stars per
+            list, and about 30% at 10^5.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final
@@ -486,6 +745,14 @@ class MosaicSelfRef(object):
         self.star_lists = list_of_starlists
         self.starlist_vertices = starlist_vertices
         self.ref_index = ref_index
+
+        # Per-detection transformation weights: on when any list has 'w' or
+        # 'use_in_trans'. Reading them checks each list's values.
+        self.has_detection_weights = any(
+            ('w' in sl.colnames) or ('use_in_trans' in sl.colnames)
+            for sl in self.star_lists)
+        for sl in self.star_lists:
+            detection_weights(sl)
         self.dr_tol = dr_tol
         self.dm_tol = dm_tol
         self.trans_args = trans_args
@@ -494,6 +761,32 @@ class MosaicSelfRef(object):
         self.mag_lim = mag_lim
         self.trans_weighting = trans_weights
         self.vel_weighting = vel_weights
+
+        # Motion-model gates and selection.
+        gate_opts = (('min_epochs', min_epochs), ('min_baseline', min_baseline))
+        for opt_name, opt_val in gate_opts:
+            if opt_val is None:
+                continue
+            if not isinstance(opt_val, dict):
+                raise ValueError(f"{opt_name} must be a dict from model name to "
+                                 f"value, got {opt_val!r}")
+
+            # Only models with motion parameters can be gated.
+            known = motion_model.motion_model_map()
+            for name in opt_val:
+                if (name not in known) or (name in ('Empty', 'Fixed')):
+                    raise ValueError(f"{opt_name}: {name!r} is not a model with "
+                                     "motion parameters")
+        if model_selection not in ('count', 'bic'):
+            raise ValueError("model_selection must be 'count' or 'bic', "
+                             f"got {model_selection!r}")
+        if model_selection_at not in ('iteration', 'final'):
+            raise ValueError("model_selection_at must be 'iteration' or 'final', "
+                             f"got {model_selection_at!r}")
+        self.min_epochs = min_epochs
+        self.min_baseline = min_baseline
+        self.model_selection = model_selection
+        self.model_selection_at = model_selection_at
         self.trans_input = trans_input
         self.trans_class = trans_class
         self.calc_trans_inverse = calc_trans_inverse
@@ -550,6 +843,17 @@ class MosaicSelfRef(object):
         self.name_match_dr_tol = name_match_dr_tol
         self.name_match_exclude = tuple(name_match_exclude)
 
+        # What happens to unmatched and ambiguous detections.
+        for opt_name, opt_val in (('ambiguous', ambiguous),
+                                  ('final_unmatched', final_unmatched),
+                                  ('final_ambiguous', final_ambiguous)):
+            if opt_val not in ('new_row', 'drop'):
+                raise ValueError(f"{opt_name} must be 'new_row' or 'drop', "
+                                 f"got {opt_val!r}")
+        self.ambiguous = ambiguous
+        self.final_unmatched = final_unmatched
+        self.final_ambiguous = final_ambiguous
+
         # Organize motion models into a list of MotionModel classes, sorted by increasing number of parameters.
         self.motion_models = motion_model.organize_motion_models(motion_models)
 
@@ -564,6 +868,25 @@ class MosaicSelfRef(object):
         # Hard-coded values:
         self.use_ref_new = True
         self.update_ref_orig = True
+
+        # Which reference rows survive the zero-detection cleanup.
+        if keep_ref_orig is None:
+            keep_ref_orig = False
+        if keep_ref_orig not in (False, True, 'footprint'):
+            raise ValueError("keep_ref_orig must be False, True or 'footprint', "
+                             f"got {keep_ref_orig!r}")
+        self.keep_ref_orig = keep_ref_orig
+
+        # Which starlist columns the iterations carry.
+        if isinstance(keep_columns, str) and (keep_columns != 'all'):
+            keep_columns = [keep_columns]
+        if (keep_columns is not None) and (keep_columns != 'all'):
+            keep_columns = list(keep_columns)
+            if not all(isinstance(name, str) for name in keep_columns):
+                raise ValueError("keep_columns must be None, 'all' or a list of "
+                                 f"column names, got {keep_columns!r}")
+        self.keep_columns = keep_columns
+        self._full_columns = None
 
         ##########
         # Error checking for parameters.
@@ -722,7 +1045,8 @@ class MosaicSelfRef(object):
         return
 
 
-    def fit(self, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
+    @_carry_alignment_columns
+    def fit(self, processes=1, match_workers=1):
         """
         Using the current parameter settings, match and transform all the lists
         to a reference position. Note in the first pass, the reference position
@@ -746,8 +1070,6 @@ class MosaicSelfRef(object):
         ----------
         processes : int, optional
             Number of processes to use for parallel processing, maximum os.cpu_count(), by default 1 (no multiprocessing)
-        chunksize : int, optional
-            Chunk size for multiprocessing, by default None (auto)
         match_workers : int, optional
             Number of worker threads scipy uses for the KDTree neighbor search inside
             match.match(). Default is 1 (single-threaded), which is the safe choice on
@@ -757,15 +1079,21 @@ class MosaicSelfRef(object):
             returned per query point are identical, order included, regardless of thread
             count), or to a specific positive integer to cap the thread count on a shared
             machine.
-        mp_star_threshold : int, optional
-            Minimum number of stars needing the per-star motion-model fitting
-            path before a multiprocessing Pool is used for fitting, even if
-            processes > 1. A star needs that path only when bootstrap > 0
-            (bootstrap resampling isn't vectorized across stars). Below this
-            threshold, fitting runs serially instead -- Pool startup/IPC
-            overhead isn't worth it for small workloads. See
-            StarTable.fit_motion_models for details. By default 100_000.
+
+        Notes
+        -----
+        The fit calls ``gc.freeze()`` when it starts and ``gc.unfreeze()``
+        before it returns. Objects that already exist (imported modules, the
+        input starlists) are then skipped by the ``gc.collect()`` run after
+        each starlist, which otherwise walks every tracked object in the
+        process. A fit that raises leaves those objects frozen; call
+        ``gc.unfreeze()`` to release them.
         """
+        # Move every object that exists now (imported modules, input lists)
+        # out of the collector's reach, so the gc.collect() after each list
+        # only walks objects made during the fit. Undone before returning.
+        gc.freeze()
+
         # Setup save_path:
         if self.save_path:
             if not os.path.exists(os.path.dirname(self.save_path)):
@@ -800,6 +1128,15 @@ class MosaicSelfRef(object):
             'fixed_params_dict': self.fixed_params_dict,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
+            'min_epochs': self.min_epochs,
+            'min_baseline': self.min_baseline,
+            'model_selection': self.model_selection,
+            'model_selection_at': self.model_selection_at,
+            'keep_ref_orig': self.keep_ref_orig,
+            'keep_columns': self.keep_columns,
+            'ambiguous': self.ambiguous,
+            'final_unmatched': self.final_unmatched,
+            'final_ambiguous': self.final_ambiguous,
             'iter_callback': self.iter_callback,
             'save_path': self.save_path,
             'prefix_name': self.prefix_name,
@@ -833,8 +1170,15 @@ class MosaicSelfRef(object):
         # Build the name_key column once before the iteration loop so the
         # match.match call sites can read it directly (updated when new stars
         # are added inside the loop via set_name_keys).
-        if self.name_match and 'name_key' not in self.ref_table.colnames:
-            self.ref_table['name_key'] = ref_name_keys(self.ref_table)
+        self.setup_name_keys()
+
+        # Snapshot the reference rows for keep_ref_orig, and start the
+        # record of removed rows.
+        self.save_ref_catalog()
+
+        # Per-list detection weights, if any list has them.
+        self.setup_weight_column()
+
         for nn in range(self.iters):
 
             # If we are on subsequent iterations, remove matching results from the
@@ -859,19 +1203,11 @@ class MosaicSelfRef(object):
                 self.trans_args[nn],
                 nn,
                 processes=processes,
-                chunksize=chunksize,
-                match_workers=match_workers,
-                mp_star_threshold=mp_star_threshold
+                match_workers=match_workers
             )
-            # Clean up the reference table
-            # Find where stars are detected.
-            self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
-
-            ### Drop all stars that have 0 detections.
-            idx = np.where((self.ref_table['n_detect'] == 0))[0]
-            if self.verbose:
-                print('  *** Getting rid of {0:d} out of {1:d} junk sources'.format(len(idx), len(self.ref_table)))
-            self.ref_table.remove_rows(idx)
+            # Clean up the reference table: count detections and drop the
+            # rows with none (see keep_ref_orig).
+            self.cleanup_zero_detections(nn)
 
             if self.iter_callback is not None:
                 self.iter_callback(self.ref_table, nn)
@@ -891,8 +1227,10 @@ class MosaicSelfRef(object):
             print("**********")
 
         self.match_lists(self.dr_tol[-1], self.dm_tol[-1], workers=match_workers)
-        # Hard-coded not to keep ref values for MosaicSelfRef
-        self.update_ref_table_aggregates(processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
+        # Hard-coded not to keep ref values for MosaicSelfRef. The final pass
+        # is always a selection point.
+        self.update_ref_table_aggregates(processes=processes,
+                                         selection_point=True)
 
         ##########
         # Clean up output table.
@@ -903,13 +1241,14 @@ class MosaicSelfRef(object):
             print('')
             print('   Preparing the reference table...')
 
-        self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
+        # Count detections and drop the rows with none (see keep_ref_orig).
+        self.cleanup_zero_detections('final')
 
-        ### Drop all stars that have 0 detections.
-        idx = np.where((self.ref_table['n_detect'] == 0))[0]
-        if self.verbose:
-            print(f'  *** Getting rid of {len(idx):d} out of {len(self.ref_table):d} junk sources')
-        self.ref_table.remove_rows(idx)
+        # Flag the rows whose motion model is the input catalog's.
+        self.set_motion_model_from_ref()
+
+        # Add back the columns the iterations did not carry.
+        self.restore_columns(add_to_ref_table=True)
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the
@@ -1049,6 +1388,10 @@ class MosaicSelfRef(object):
             print('===================================')
             print('========== Done with fit ==========')
             print('===================================')
+
+        # Hand the objects frozen at the start back to the collector.
+        gc.unfreeze()
+
         return
 
     def _write_ref_table(self, save_path, prefix_name, suffix=''):
@@ -1074,7 +1417,7 @@ class MosaicSelfRef(object):
             with open(os.path.join(save_path, f'{prefix_name}_ref_table{suffix}.pkl'), 'wb') as file:
                 pickle.dump(self.ref_table, file)
 
-    def match_and_transform(self, ref_mag_lim, dr_tol, dm_tol, outlier_tol, trans_args, nn=None, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
+    def match_and_transform(self, ref_mag_lim, dr_tol, dm_tol, outlier_tol, trans_args, nn=None, processes=1, match_workers=1):
         """
         Given some reference list of positions, loop through all the starlists
         transform and match them.
@@ -1110,14 +1453,9 @@ class MosaicSelfRef(object):
             by default None.
         processes : int, optional
             Number of processes for the motion-model fitting, by default 1.
-        chunksize : int, optional
-            Chunk size for that multiprocessing, by default None (auto).
         match_workers : int, optional
             Worker threads for the KDTree neighbour search in match.match().
             See :meth:`fit`, by default 1.
-        mp_star_threshold : int, optional
-            Minimum number of stars before a multiprocessing Pool is used for
-            fitting. See :meth:`fit`, by default 100_000.
 
         Returns
         -------
@@ -1125,7 +1463,17 @@ class MosaicSelfRef(object):
         """
         if self.starlist_vertices is not None:
             import shapely
-        for ii in range(len(self.star_lists)):
+
+        # Visit the reference list first so it anchors the frame before any
+        # other list updates the aggregates. ii stays the list's own index
+        # (and its column in ref_table); kk is only its place in the visit.
+        list_order = self.list_processing_order()
+        n_order = len(list_order)
+
+        for kk, ii in enumerate(list_order):
+            # Is this the last list visited in this iteration?
+            is_last = (kk == n_order - 1)
+
             # trans_args is this iteration's row, one dict per starlist --
             # fix_iterable_conditions normalized it to (N_iters, N_lists) --
             # so everything below uses the entry for the list being fitted.
@@ -1146,7 +1494,7 @@ class MosaicSelfRef(object):
             star_list = self.star_lists[ii]
 
             list_epoch = star_list.meta['list_time']
-            ref_list = self.get_ref_list_from_table(list_epoch, processes=processes, chunksize=chunksize)
+            ref_list = self.get_ref_list_from_table(list_epoch, processes=processes)
 
             trans = self.trans_list[ii]
 
@@ -1156,9 +1504,17 @@ class MosaicSelfRef(object):
             #       star_list_T is trimmed and transformed
             self.apply_mag_lim_via_use_in_trans(ref_list, ref_mag_lim)
             star_list_orig_trim = apply_mag_lim(star_list, self.mag_lim[nn][ii])  # trimmed, untransformed copy
+
+            # Detections with w == 0 take no part in the transformation: not
+            # in the initial guess, the match, the outlier rejection or the
+            # fit. w_trim holds the weights of the ones left.
+            w_trim = detection_weights(star_list_orig_trim)
+            if np.any(w_trim == 0):
+                star_list_orig_trim = star_list_orig_trim[w_trim > 0]
+                w_trim = w_trim[w_trim > 0]
             star_list_T = StarList(star_list_orig_trim, copy=True)  # trimmed, will be transformed copy
 
-            assert len(star_list_orig_trim) > 0, f"No stars remain after applying mag_lim={self.mag_lim[nn][ii]} to star_list at index {ii}. Please check your mag_lim."
+            assert len(star_list_orig_trim) > 0, f"No stars remain after applying mag_lim={self.mag_lim[nn][ii]} and w > 0 to star_list at index {ii}. Please check your mag_lim and w."
 
             ### Initial match and transform: 1st order (if we haven't already).
             if trans is None:
@@ -1255,6 +1611,7 @@ class MosaicSelfRef(object):
 
             # Determine weights in the fit.
             weight = self.get_weights_for_lists(ref_list[idx2], star_list_T[idx1])
+            weight = self.apply_detection_weights(weight, w_trim[idx1])
 
             # Derive the best-fit transformation parameters.
             if self.verbose > 1:
@@ -1319,6 +1676,7 @@ class MosaicSelfRef(object):
 
                     # Determine weights in the fit.
                     weight = self.get_weights_for_lists(ref_list[idx2], star_list_T[idx1])
+                    weight = self.apply_detection_weights(weight, w_trim[idx1])
 
                     # Redo transformation
                     if self.verbose > 1:
@@ -1387,7 +1745,7 @@ class MosaicSelfRef(object):
 
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
-            idx_lis, idx_ref, dr, dm = match.match(
+            match_out = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 ref_list['x'], ref_list['y'], ref_list['m'],
                 dr_tol=dr_tol, dm_tol=dm_tol, workers=match_workers, verbose=self.verbose,
@@ -1398,7 +1756,17 @@ class MosaicSelfRef(object):
                 name_dr_tol=self.name_match_dr_tol[nn] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
+                return_status=(self.ambiguous == 'drop'),
             )
+
+            idx_lis, idx_ref, dr, dm = match_out[:4]
+
+            # With ambiguous='drop', ambiguous detections get no new row.
+            idx_lis_skip = None
+            if self.ambiguous == 'drop':
+                idx_lis_skip = np.flatnonzero(match_out[4] == 'ambiguous')
+                if self.verbose > 1:
+                    print(f'    Not adding {len(idx_lis_skip):d} ambiguous detections as new rows.')
 
             if self.verbose > 1:
                 print( '  Match 2: After trans, found ', len(idx_lis), ' matches out of ', len(star_list_T),
@@ -1410,19 +1778,27 @@ class MosaicSelfRef(object):
                 plots.trans_positions(ref_list, ref_list[idx_ref], star_list_T, star_list_T[idx_lis], save_path=plot_path, show_plot=False)
 
             ### Update the observed (but transformed) values in the reference table.
-            self.update_ref_table_from_list(star_list, star_list_T, ii, idx_ref, idx_lis, idx2)
+            self.update_ref_table_from_list(star_list, star_list_T, ii, idx_ref, idx_lis, idx2,
+                                            idx_lis_skip=idx_lis_skip)
 
             ### Update the "average" values to be used as the reference frame for the next list.
-            keep_ref_orig = (self.update_ref_orig==False) or (self.update_ref_orig=='atend') or (self.update_ref_orig=='periter' and ii<(len(self.star_lists) - 1))
-            if keep_ref_orig and ii < (len(self.star_lists) - 1):
+            #   "Last" means the last list visited, not the highest index.
+            hold_ref_orig = (self.update_ref_orig==False) or (self.update_ref_orig=='atend') or (self.update_ref_orig=='periter' and not is_last)
+            if hold_ref_orig and not is_last:
                 keep_orig = self.ref_table['ref_orig'] | (~np.isfinite(self.ref_table['x'][:,ii]))
-            elif keep_ref_orig:
+            elif hold_ref_orig:
                 keep_orig = self.ref_table['ref_orig']
-            elif ii < (len(self.star_lists) - 1):
+            elif not is_last:
                 keep_orig = ~np.isfinite(self.ref_table['x'][:,ii])
             else:
                 keep_orig=None
-            self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
+            # The last list of an iteration is a selection point under
+            # model_selection_at='iteration'.
+            at_iteration = (getattr(self, 'model_selection_at', 'iteration')
+                            == 'iteration')
+            selection_point = is_last and at_iteration
+            self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes,
+                                             selection_point=selection_point)
 
             # Update ref list polygon
             if self.starlist_vertices is not None:
@@ -1848,8 +2224,560 @@ class MosaicSelfRef(object):
 
         return np.ones(len(keepers), dtype=bool)
 
-    def update_ref_table_from_list(self, star_list, star_list_T, ii, idx_ref, idx_lis, idx_ref_in_trans):
+    def setup_name_keys(self):
         """
+        Add the 'name_key' column to ref_table, if name matching needs it.
+
+        Every fit method must call this right after it builds ref_table and
+        before the first match: the match.match call sites in
+        match_and_transform read ref_table['name_key'] for every list.
+        Keeping the step in one method means an overriding fit cannot leave
+        it out (MosaicToRef.fit once did, and raised KeyError: 'name_key').
+
+        Returns
+        -------
+        None
+            ``self.ref_table`` gains 'name_key' in place when
+            ``self.name_match`` is set and the column is missing.
+
+        Notes
+        -----
+        Rows added later get their keys from set_name_keys, not from here.
+        """
+        # Nothing to do without name matching, or if the column exists.
+        if (not self.name_match) or ('name_key' in self.ref_table.colnames):
+            return None
+
+        # ref_name_keys strips only the leading "<n>_" from added rows, so a
+        # suffixed name ("  3_S0-2_1") would get the wrong key. Keys must be
+        # built before any row is added; added rows get theirs from
+        # set_name_keys.
+        if ('ref_orig' in self.ref_table.colnames and
+                not np.all(np.asarray(self.ref_table['ref_orig'], dtype=bool))):
+            raise RuntimeError(
+                "setup_name_keys: ref_table already has rows added during the "
+                "alignment, so their name keys can't be rebuilt from 'name'. "
+                "Build 'name_key' before the first match.")
+
+        # Keys for the rows the table has now: the reference rows.
+        self.ref_table['name_key'] = ref_name_keys(self.ref_table)
+
+        return None
+
+    def trim_columns(self):
+        """
+        Swap in copies of the starlists that carry only the alignment columns.
+
+        Returns
+        -------
+        None
+            ``self.star_lists`` (and ``self.ref_list`` in
+            :class:`MosaicToRef`) are replaced by trimmed copies that share
+            the column data; the full tables are kept in
+            ``self._full_columns`` until :meth:`restore_columns`.
+
+        Notes
+        -----
+        The extra columns written to ``ref_table`` at the end are those of
+        the reference list (``star_lists[ref_index]``, or the reference
+        catalog of :class:`MosaicToRef`), because those are the columns
+        ``ref_table`` is built from when every column is carried.
+        """
+        self._full_columns = None
+        if getattr(self, 'keep_columns', None) == 'all':
+            return None
+
+        # The table ref_table is built from.
+        full_ref_list = getattr(self, 'ref_list', None)
+        if full_ref_list is None:
+            ref_source = self.star_lists[self.ref_index]
+        else:
+            ref_source = full_ref_list
+        _, extra = alignment_columns(ref_source.colnames, self.keep_columns)
+
+        # Trim every list; a list with nothing to drop is used as is.
+        trimmed = [trim_to_alignment_columns(sl, self.keep_columns)
+                   for sl in self.star_lists]
+        if all(t is sl for t, sl in zip(trimmed, self.star_lists)):
+            if (full_ref_list is None) or (len(extra) == 0):
+                return None
+
+        self._full_columns = {'star_lists': self.star_lists, 'ref_list': full_ref_list,
+                              'ref_source': ref_source, 'extra': extra}
+        self.star_lists = trimmed
+        if full_ref_list is not None:
+            self.ref_list = trim_to_alignment_columns(full_ref_list, self.keep_columns)
+
+        return None
+
+    def restore_columns(self, add_to_ref_table=False):
+        """
+        Put the full starlists back, optionally adding the extra columns.
+
+        Parameters
+        ----------
+        add_to_ref_table : bool, optional
+            If True, add each extra column of the reference list to
+            ``ref_table`` as a per-list (2D) column: list jj's value for
+            the star in row ii is ``star_lists[jj][col][idx_in_list[ii, jj]]``,
+            and undetected entries (or lists without the column) get the
+            placeholder ``StarTable._set_invalid_list_values`` uses. A
+            column ``ref_table`` already has is left alone. By default
+            False (only restore the lists, as after a failed fit).
+
+        Returns
+        -------
+        None
+        """
+        full = self._full_columns
+        if full is None:
+            return None
+
+        # The full tables go back first, so a failure below leaves them.
+        self.star_lists = full['star_lists']
+        if full['ref_list'] is not None:
+            self.ref_list = full['ref_list']
+        self._full_columns = None
+        if not add_to_ref_table:
+            return None
+
+        # Row of each star in each list; -1 where it was not detected.
+        # Shape: [N_rows, N_lists]
+        idx = np.asarray(self.ref_table['idx_in_list'])
+        n_rows, n_lists = idx.shape
+
+        for col_name in full['extra']:
+            # Columns the run wrote itself (an aggregate of the same name)
+            # replaced the carried column; keep them.
+            if col_name in self.ref_table.colnames:
+                continue
+
+            # Same dtype as the column ref_table would have built from the
+            # reference list. Like that column, it is not masked.
+            data = full['ref_source'][col_name].data
+            shape = (n_rows, n_lists) + data.shape[1:]
+            self.ref_table[col_name] = np.empty(shape, dtype=data.dtype)
+
+            # Placeholders everywhere, then each list's detections (the
+            # values under any mask, as when the column is carried).
+            for jj in range(n_lists):
+                self.ref_table._set_invalid_list_values(col_name, jj)
+                star_list = self.star_lists[jj]
+                if col_name not in star_list.colnames:
+                    continue
+                det = idx[:, jj] >= 0
+                values = np.ma.getdata(star_list[col_name])
+                self.ref_table[col_name][det, jj] = values[idx[det, jj]]
+
+        return None
+
+    def setup_weight_column(self):
+        """
+        Give ref_table a per-list 'w' column when any list has weights.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        The column holds each matched detection's weight (see
+        detection_weights) and NaN where a list has no detection. A 'w' that
+        came 1D from the reference list is replaced.
+        """
+        if not self.has_detection_weights:
+            return None
+
+        tab = self.ref_table
+        if ('w' not in tab.colnames) or (np.ndim(tab['w']) != 2):
+            n_cols = tab['x'].shape[1]
+            if 'w' in tab.colnames:
+                tab.remove_column('w')
+            tab.add_column(Column(np.full((len(tab), n_cols), np.nan), name='w'))
+
+        return None
+
+    def store_detection_weights(self, star_list, ii, idx_ref, idx_lis):
+        """
+        Write matched detections' weights into ref_table's 'w' column.
+
+        Parameters
+        ----------
+        star_list : StarList
+            The list the detections come from.
+        ii : int
+            The list's column in ref_table.
+        idx_ref, idx_lis : array of int
+            Matched rows of ref_table and of star_list.
+
+        Returns
+        -------
+        None
+        """
+        if (not self.has_detection_weights) or ('w' not in self.ref_table.colnames):
+            return None
+
+        w = detection_weights(star_list)
+        self.ref_table['w'][np.asarray(idx_ref, dtype=int), ii] = w[np.asarray(idx_lis, dtype=int)]
+
+        return None
+
+    def apply_detection_weights(self, weight, w):
+        """
+        Multiply the keyword weights by the per-detection weights.
+
+        Parameters
+        ----------
+        weight : numpy array or None
+            Weights from get_weights_for_lists, or None (unweighted).
+        w : numpy array of float
+            The detections' w, in the same order.
+
+        Returns
+        -------
+        weight : numpy array or None
+            ``weight * w``; ``w`` alone when weight is None; weight unchanged
+            when no list has per-detection weights.
+        """
+        if not self.has_detection_weights:
+            return weight
+
+        w = np.asarray(w, dtype=float)
+        if weight is None:
+            return w
+
+        return np.asarray(weight, dtype=float) * w
+
+    def save_ref_catalog(self):
+        """
+        Snapshot the reference rows and start the record of removed rows.
+
+        Called once at the start of fit(), right after the reference table
+        is built and before any list is matched. With keep_ref_orig on,
+        cleanup_zero_detections puts these values back on kept rows that
+        have no detections, and tests the footprint at these positions.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Sets ``self.removed_rows`` to an empty list. Sets
+        ``self._ref_catalog`` to None when keep_ref_orig is False, and
+        otherwise to a dict with:
+
+        'row_of' : dict
+            Reference name -> snapshot row, for names that occur once.
+        'cols' : dict of numpy arrays, each shape = [N_ref]
+            The magnitude, motion-model parameters, their errors and fixed
+            values, and the motion model and parameter count those values
+            support.
+        """
+        self.removed_rows = []
+
+        # Nothing to restore when reference rows are removed like any other.
+        if not self.keep_ref_orig:
+            self._ref_catalog = None
+            return None
+
+        tab = self.ref_table
+
+        # The aggregate columns to put back: magnitude and every 1D
+        # motion-model column present (parameters, errors, fixed values).
+        col_names = ['m0', 'm0_err']
+        col_names += motion_model.all_motion_model_param_names(
+            with_errors=True, with_fixed=True)
+        cols = {}
+        for col in col_names:
+            if (col in tab.colnames) and (tab[col].ndim == 1):
+                cols[col] = np.array(tab[col])
+
+        # The model each row's reference values support, as the first
+        # aggregate pass assigns it. A restored row needs it to predict
+        # positions in the next pass.
+        mm_used, n_params = determine_motion_models(
+            tab, self.motion_models, self.fixed_params_dict, verbose=False)
+        cols['motion_model_used'] = np.asarray(mm_used).astype(str)
+        cols['n_params'] = np.asarray(n_params, dtype=int)
+
+        # Map each name to its row. A repeated name can't say which row is
+        # which, so those rows are not restored.
+        names = np.asarray(tab['name']).astype(str)
+        uniq, counts = np.unique(names, return_counts=True)
+        single = set(uniq[counts == 1])
+        row_of = {name: rr for rr, name in enumerate(names) if name in single}
+
+        self._ref_catalog = {'row_of': row_of, 'cols': cols}
+
+        return None
+
+    def ref_catalog_rows(self, rows):
+        """
+        Snapshot rows of the given reference-table rows.
+
+        Parameters
+        ----------
+        rows : numpy array of int, shape = [N]
+            Rows of self.ref_table.
+
+        Returns
+        -------
+        src : numpy array of int, shape = [N]
+            The matching row of the save_ref_catalog snapshot, or -1 where
+            the row's name is not in it (or repeats there).
+        """
+        catalog = getattr(self, '_ref_catalog', None)
+
+        # Without a snapshot no row can be found.
+        if (catalog is None) or (len(rows) == 0):
+            return np.full(len(rows), -1, dtype=int)
+
+        # Look the rows up by name.
+        names = np.asarray(self.ref_table['name'])[rows].astype(str)
+        row_of = catalog['row_of']
+        src = np.array([row_of.get(name, -1) for name in names], dtype=int)
+
+        return src
+
+    def list_footprints(self):
+        """
+        Convex hulls of each list's detections in the reference frame.
+
+        Returns
+        -------
+        hulls : list of numpy arrays, each shape = [N_facets, 3]
+            The facet equations (scipy.spatial.ConvexHull.equations) of the
+            hull of each list that has a transformation and at least three
+            finite positions not on one line. A point (x, y) is inside a hull
+            when a * x + b * y + c <= 0 for every facet row (a, b, c).
+        """
+        from scipy.spatial import ConvexHull, QhullError
+
+        hulls = []
+        for ii, star_list in enumerate(self.star_lists):
+            trans = self.trans_list[ii]
+            if trans is None:
+                continue
+
+            # Every detection of the list, in the reference frame.
+            x_t, y_t = trans.evaluate(np.asarray(star_list['x'], dtype=float),
+                                      np.asarray(star_list['y'], dtype=float))
+
+            # Shape of pts: [N_finite, 2]
+            pts = np.column_stack([x_t, y_t])
+            pts = pts[np.all(np.isfinite(pts), axis=1)]
+
+            # A hull needs three points that are not on one line.
+            if len(pts) < 3:
+                continue
+            try:
+                hull = ConvexHull(pts)
+            except QhullError:
+                continue
+
+            hulls.append(hull.equations)
+
+        return hulls
+
+    def ref_rows_to_keep(self, candidates):
+        """
+        Which zero-detection reference rows the cleanup keeps.
+
+        Parameters
+        ----------
+        candidates : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            Reference rows ('ref_orig') with no detections.
+
+        Returns
+        -------
+        keep : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            The candidates that keep_ref_orig spares: none for False, all
+            for True, and for 'footprint' those whose reference position
+            falls inside the lists' footprint (see list_footprints).
+        """
+        keep = np.zeros(len(candidates), dtype=bool)
+
+        # Nothing to keep, or nothing to decide.
+        if (not self.keep_ref_orig) or (not np.any(candidates)):
+            return keep
+        if self.keep_ref_orig is True:
+            keep[candidates] = True
+            return keep
+
+        # 'footprint': test the reference position, from the snapshot where
+        # there is one. A refit with no detections has NaN positions.
+        rows = np.where(candidates)[0]
+        x = np.array(self.ref_table['x0'][rows], dtype=float)
+        y = np.array(self.ref_table['y0'][rows], dtype=float)
+        src = self.ref_catalog_rows(rows)
+        found = src >= 0
+        if np.any(found):
+            cols = self._ref_catalog['cols']
+            x[found] = cols['x0'][src[found]]
+            y[found] = cols['y0'][src[found]]
+
+        inside = _points_in_hulls(x, y, self.list_footprints())
+        keep[rows[inside]] = True
+
+        return keep
+
+    def restore_ref_catalog(self, rows):
+        """
+        Put the reference values back on the given rows.
+
+        Parameters
+        ----------
+        rows : numpy array of int
+            Rows of self.ref_table. Rows whose name is not in the
+            save_ref_catalog snapshot are left alone.
+
+        Returns
+        -------
+        None
+        """
+        src = self.ref_catalog_rows(rows)
+        found = src >= 0
+        rows = np.asarray(rows)[found]
+        src = src[found]
+
+        if len(rows) == 0:
+            return None
+
+        # Copy each saved column back onto those rows.
+        for col, vals in self._ref_catalog['cols'].items():
+            if col in self.ref_table.colnames:
+                self.ref_table[col][rows] = vals[src]
+
+        return None
+
+    def cleanup_zero_detections(self, stage):
+        """
+        Count each row's detections, then remove the rows that have none.
+
+        Reference rows ('ref_orig') are kept as keep_ref_orig says. During
+        the iterations a kept row gets its reference values back, so the
+        next pass matches against them. After the final pass it is left as
+        the final aggregate step made it.
+
+        Parameters
+        ----------
+        stage : int or str
+            The iteration number, or 'final' after the final pass.
+
+        Returns
+        -------
+        None
+
+        Notes
+        -----
+        Appends to ``self.removed_rows`` a dict with 'stage', 'name' (the
+        removed rows' names) and 'ref_orig' (their flags), and appends one
+        count per cleanup to ref_table.meta 'n_removed_rows',
+        'n_removed_ref_orig' and 'n_kept_ref_orig'.
+        """
+        tab = self.ref_table
+
+        # Count each row's detections.
+        tab.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
+        zero = (np.asarray(tab['n_detect']) == 0)
+        if 'ref_orig' in tab.colnames:
+            ref_orig = np.asarray(tab['ref_orig'], dtype=bool)
+        else:
+            ref_orig = np.zeros(len(tab), dtype=bool)
+
+        # Reference rows the cleanup spares; every other empty row goes.
+        keep = self.ref_rows_to_keep(zero & ref_orig)
+        idx = np.where(zero & ~keep)[0]
+
+        # Between iterations, spared rows go back to their reference values.
+        if stage != 'final':
+            self.restore_ref_catalog(np.where(keep)[0])
+
+        if self.verbose:
+            print(f'    *** Getting rid of {len(idx):d} out of {len(tab):d} junk sources'
+                  f' (kept {np.count_nonzero(keep):d} reference rows with no detections)')
+
+        # Record what is removed, then remove it.
+        if not hasattr(self, 'removed_rows'):
+            self.removed_rows = []
+        self.removed_rows.append({
+            'stage': stage,
+            'name': np.asarray(tab['name'])[idx].astype(str),
+            'ref_orig': ref_orig[idx],
+        })
+        counts = (('n_removed_rows', len(idx)),
+                  ('n_removed_ref_orig', int(np.count_nonzero(ref_orig[idx]))),
+                  ('n_kept_ref_orig', int(np.count_nonzero(keep))))
+        for key, count in counts:
+            tab.meta[key] = list(tab.meta.get(key, [])) + [count]
+
+        tab.remove_rows(idx)
+
+        return None
+
+    def set_motion_model_from_ref(self):
+        """
+        Add the 'motion_model_from_ref' column to the reference table.
+
+        True where a row's output motion model and parameters are the
+        reference list's rather than a fit to the lists' detections: frozen
+        rows (``update_ref_motion`` False), and every reference row when
+        update_ref_orig is False.
+
+        Returns
+        -------
+        None
+        """
+        tab = self.ref_table
+
+        # Frozen rows always hold their input motion model.
+        from_ref = np.array(motion_model.frozen_motion_mask(tab), dtype=bool)
+
+        # With update_ref_orig=False, every catalog row is held too.
+        if (not self.update_ref_orig) and ('ref_orig' in tab.colnames):
+            from_ref |= np.asarray(tab['ref_orig'], dtype=bool)
+
+        tab['motion_model_from_ref'] = from_ref
+
+        return None
+
+    def list_processing_order(self):
+        """
+        Order in which match_and_transform visits the starlists.
+
+        The reference list goes first, then the rest in index order. This
+        makes ``ref_index=k`` equivalent to moving list k to the front and
+        using ``ref_index=0``: the reference list's own measurements anchor
+        the reference frame before any other list updates the aggregates.
+        Columns in ``ref_table`` stay in input order either way.
+
+        Returns
+        -------
+        list_order : list of int, length = len(self.star_lists)
+            Starlist indices in the order they are matched.
+
+        Notes
+        -----
+        A negative ``ref_index`` keeps plain index order. That covers
+        :class:`MosaicToRef`, whose ``ref_index=-1`` means "no input list
+        is the reference".
+        """
+        n_lists = len(self.star_lists)
+        list_order = list(range(n_lists))
+
+        # Move the reference list to the front, if it is one of the lists.
+        if 0 < self.ref_index < n_lists:
+            list_order.remove(self.ref_index)
+            list_order.insert(0, self.ref_index)
+
+        return list_order
+
+    def update_ref_table_from_list(self, star_list, star_list_T, ii, idx_ref, idx_lis, idx_ref_in_trans,
+                                   idx_lis_skip=None):
+        """
+        Copy one list's matches into the reference table and add its new stars.
+
         Parameters
         ----------
         star_list : StarList
@@ -1869,14 +2797,34 @@ class MosaicSelfRef(object):
 
         idx_ref_in_trans : np.array dtype=int
             The indices in the reference table (self.ref_table).
+
+        idx_lis_skip : np.array dtype=int, optional
+            Unmatched starlist indices that must not become new rows (the
+            ambiguous detections, with ambiguous='drop'). By default None
+            (every unmatched detection becomes a new row).
+
+        Returns
+        -------
+        None
+            ``self.ref_table`` is updated in place: grown by one list-column
+            if list ``ii`` has none yet, filled for the matched stars, and
+            grown by new rows for the unmatched ones.
         """
         ### Update the reference table for matched stars.
         #   Add the matched stars to the reference table.
-        #   For every epoch except the reference, we need to add a starlist.
+        #   Every list, the reference list included, needs its own column.
 
-        if ((self.ref_table['x'].shape[1] != len(self.star_lists)) and
-            (ii != self.ref_index) and
-            (ii >= self.ref_table['x'].shape[1])):
+        # Per-list columns are positional: list ii always writes column ii.
+        # The seed column that setup_ref_table_from_starlist() builds from the
+        # reference list is reset to invalid, so it is just a blank column 0
+        # and belongs to list 0, not to list ref_index. Grow the table whenever
+        # this list has no column yet -- including when ii == ref_index.
+        # Skipping the reference list here used to leave the table one column
+        # short for any ref_index > 0 (IndexError in copy_over_values).
+        # It is a loop because the reference list is visited first: with
+        # ref_index = k the table must grow from 1 to k + 1 columns at once.
+        # The lists before k fill their (blank) columns when their turn comes.
+        while ii >= self.ref_table['x'].shape[1]:
             # This call only grows the table by one blank list-column --
             # copy_over_values() below fills in the real x/y/m/etc data for
             # it. list_times is tracked as per-list meta, not a column, and
@@ -1889,13 +2837,50 @@ class MosaicSelfRef(object):
             self.ref_table.add_starlist(warn_missing_meta=False)
 
         copy_over_values(self.ref_table, star_list, star_list_T, ii, idx_ref, idx_lis)
+        self.store_detection_weights(star_list, ii, idx_ref, idx_lis)
         self.ref_table['used_in_trans'][idx_ref_in_trans, ii] = True
 
         ### Add the unmatched stars and grow the size of the reference table.
+        # Skipped detections count as "not new", like the matched ones.
+        idx_not_new = np.asarray(idx_lis, dtype=int)
+        if idx_lis_skip is not None:
+            idx_not_new = np.concatenate([idx_not_new, np.asarray(idx_lis_skip, dtype=int)])
+        self.add_new_rows(star_list, star_list_T, ii, idx_not_new)
+
+        return
+
+    def add_new_rows(self, star_list, star_list_T, ii, idx_not_new):
+        """
+        Add a reference-table row for each detection of one list not listed.
+
+        Parameters
+        ----------
+        star_list : StarList
+            The original star list.
+        star_list_T : StarList
+            The same list transformed into the reference frame.
+        ii : int
+            The list's index (its column in the reference table).
+        idx_not_new : np.array dtype=int
+            Starlist indices that do NOT get a new row (matched, or skipped).
+
+        Returns
+        -------
+        idx_lis_new : np.array dtype=int
+            Starlist indices of the detections given new rows.
+        idx_ref_new : np.array dtype=int
+            Their new rows in self.ref_table.
+
+        Notes
+        -----
+        A new row starts at its detection's transformed position, gets a
+        unique name (see update_old_and_new_names) and a 'name_key', and is
+        used in later transformations only if use_ref_new is True.
+        """
         self.ref_table, idx_lis_new, idx_ref_new = add_rows_for_new_stars(
             self.ref_table,
             star_list,
-            idx_lis,
+            idx_not_new,
             # motion_model_name=self.motion_model_for_new_star.name
             motion_model_name=self.motion_models[-1].name,
             fixed_params_dict=self.fixed_params_dict
@@ -1906,6 +2891,7 @@ class MosaicSelfRef(object):
                 print('    Adding {0:d} new stars to the reference table.'.format(len(idx_ref_new)))
 
             copy_over_values(self.ref_table, star_list, star_list_T, ii, idx_ref_new, idx_lis_new)
+            self.store_detection_weights(star_list, ii, idx_ref_new, idx_lis_new)
 
             # Copy the single-epoch values to the aggregate (only for new stars).
             self.ref_table['x0'][idx_ref_new] = star_list_T['x'][idx_lis_new]
@@ -1923,9 +2909,11 @@ class MosaicSelfRef(object):
             else:
                 self.ref_table['use_in_trans'][idx_ref_new] = False
 
-        return
+        return idx_lis_new, idx_ref_new
 
-    def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None, processes=1, chunksize=None, mp_star_threshold=100_000):
+    def update_ref_table_aggregates(self, keep_orig=None, n_boot=0, seed=None,
+                                    processes=1,
+                                    demote_held=None, selection_point=False):
         """        Average positions or fit velocities.
         Average magnitudes.
         Calculate bootstrap errors if desired.
@@ -1946,12 +2934,19 @@ class MosaicSelfRef(object):
         processes : int, optional
             Number of processes used to fit the motion models, by default 1
             (no multiprocessing).
-        chunksize : int, optional
-            Chunk size for that multiprocessing, by default None (auto).
-        mp_star_threshold : int, optional
-            Minimum number of stars needing the per-star fitting path before
-            a multiprocessing Pool is used, even when processes > 1. See
-            :meth:`fit`, by default 100_000.
+        demote_held : array-like of bool, shape = [len(self.ref_table)], optional
+            Rows whose requested model is demoted when they have too few
+            epochs for it, even if the model's ``demote`` setting would hold
+            it (e.g. an ``Orbit`` with catalog elements); their held model's
+            parameters are cleared. Rows in keep_orig, and frozen rows, are
+            restored afterwards as usual. By default None (every model
+            follows its own ``demote``).
+        selection_point : bool, optional
+            True where models are compared (see model_selection_at): with
+            model_selection='bic', the refit rows are compared by BIC and
+            'motion_model_selected' is updated. Elsewhere the count rule is
+            used, capped by 'motion_model_selected' when model_selection_at
+            is 'iteration'. By default False.
 
         Returns
         -------
@@ -2065,6 +3060,10 @@ class MosaicSelfRef(object):
         # (e.g. an Orbit with initial elements) must not be averaged by
         # combine_lists_xym, which would replace x0/y0 and ignore the model.
         # Frozen stars are already outside need_update.
+        # Rows in demote_held are averaged like any other: their held model
+        # is demoted.
+        if demote_held is not None:
+            demote_held = np.asarray(demote_held, dtype=bool)
         if 'motion_model_input' in self.ref_table.colnames:
             mm_map = motion_model.motion_model_map()
             requested = np.asarray(self.ref_table['motion_model_input']).astype(str)
@@ -2072,11 +3071,21 @@ class MosaicSelfRef(object):
                 if (name not in mm_map) or (mm_map[name].demote == 'always'):
                     continue
                 rows = guaranteed_simple & (requested == name)
-                guaranteed_simple[rows] = ~mm_map[name].keep_model_mask(self.ref_table, rows)
+                keep_model = mm_map[name].keep_model_mask(self.ref_table, rows)
+                if demote_held is not None:
+                    keep_model &= ~demote_held[rows]
+                guaranteed_simple[rows] = ~keep_model
 
         need_update = fit_star_idxs if fit_star_idxs is not None else np.ones(len(self.ref_table), dtype=bool)
         simple_idxs = guaranteed_simple & need_update
         complex_idxs = (~guaranteed_simple) & need_update
+
+        # BIC only at selection points; elsewhere the count rule, capped by
+        # the last selection when it runs every iteration.
+        bic_on = (getattr(self, 'model_selection', 'count') == 'bic')
+        model_selection = 'bic' if (bic_on and selection_point) else 'count'
+        at_iteration = (getattr(self, 'model_selection_at', 'iteration') == 'iteration')
+        selected_ceiling = bic_on and (not selection_point) and at_iteration
 
         if np.any(simple_idxs):
             # Only (re)average the rows that actually changed this round
@@ -2100,24 +3109,36 @@ class MosaicSelfRef(object):
             valid = np.isfinite(self.ref_table['x']) & np.isfinite(self.ref_table['y'])
             if weighted_xy:
                 valid &= np.isfinite(self.ref_table['xe']) & np.isfinite(self.ref_table['ye'])
-            one_epoch = np.flatnonzero(simple_idxs & (valid.sum(axis=1) == 1))
-            if len(one_epoch) > 0:
-                if 'motion_model_used' in self.ref_table.colnames:
-                    self.ref_table['motion_model_used'][one_epoch] = 'Fixed'
-                # Only models that fit_motion_models demotes outright. Models
-                # that can keep a star on its initial values (demote 'never'
-                # or 'on-missing-init', e.g. Orbit) use those values as the
-                # starting point of their fit, so they are left alone.
-                for mm in motion_model.motion_model_map().values():
-                    if mm.name in ('Fixed', 'Empty') or mm.demote != 'always':
+            n_valid = valid.sum(axis=1)
+            one_epoch = np.flatnonzero(simple_idxs & (n_valid == 1))
+            if len(one_epoch) > 0 and 'motion_model_used' in self.ref_table.colnames:
+                self.ref_table['motion_model_used'][one_epoch] = 'Fixed'
+
+            # Rows in demote_held lose their held model's parameters too, with
+            # one epoch or none, so no catalog motion is left behind.
+            if demote_held is not None:
+                held_rows = np.flatnonzero(simple_idxs & demote_held & (n_valid <= 1))
+            else:
+                held_rows = np.zeros(0, dtype=int)
+
+            # Models that fit_motion_models demotes outright are cleared on
+            # every one-epoch row. Models that can keep a star on its initial
+            # values (demote 'never' or 'on-missing-init', e.g. Orbit) use
+            # those values as the starting point of their fit, so they are
+            # cleared only on the demote_held rows.
+            for mm in motion_model.motion_model_map().values():
+                if mm.name in ('Fixed', 'Empty'):
+                    continue
+                rows = one_epoch if mm.demote == 'always' else held_rows
+                if len(rows) == 0:
+                    continue
+                for par in mm.fit_param_names:
+                    if par in ('x0', 'y0'):
                         continue
-                    for par in mm.fit_param_names:
-                        if par in ('x0', 'y0'):
-                            continue
-                        if par in self.ref_table.colnames:
-                            self.ref_table[par][one_epoch] = np.nan
-                        if par + '_err' in self.ref_table.colnames:
-                            self.ref_table[par + '_err'][one_epoch] = np.inf
+                    if par in self.ref_table.colnames:
+                        self.ref_table[par][rows] = np.nan
+                    if par + '_err' in self.ref_table.colnames:
+                        self.ref_table[par + '_err'][rows] = np.inf
 
         if np.any(complex_idxs):
             self.ref_table.fit_motion_models(
@@ -2129,9 +3150,12 @@ class MosaicSelfRef(object):
                 bootstrap=n_boot,
                 seed=seed,
                 processes=processes,
-                chunksize=chunksize,
-                mp_star_threshold=mp_star_threshold,
-                verbose=self.verbose
+                verbose=self.verbose,
+                demote_held=demote_held,
+                min_epochs=getattr(self, 'min_epochs', None),
+                min_baseline=getattr(self, 'min_baseline', None),
+                model_selection=model_selection,
+                selected_ceiling=selected_ceiling
             )
             # Combine (transformed) magnitudes
             if 'me' in self.ref_table.colnames:
@@ -2151,14 +3175,14 @@ class MosaicSelfRef(object):
         if (fit_star_idxs is not None) and mm_cols_exist:
             # As above: only re-classify the rows that changed this round.
             motion_model_used_new, n_params_new = determine_motion_models(
-                self.ref_table[fit_star_idxs], self.motion_models, self.fixed_params_dict, processes, chunksize, self.verbose > 0
+                self.ref_table[fit_star_idxs], self.motion_models, self.fixed_params_dict, processes, self.verbose > 0
             )
             motion_model_used = np.array(self.ref_table['motion_model_used'], dtype=object)
             n_params = np.array(self.ref_table['n_params'])
             motion_model_used[fit_star_idxs] = motion_model_used_new
             n_params[fit_star_idxs] = n_params_new
         else:
-            motion_model_used, n_params = determine_motion_models(self.ref_table, self.motion_models, self.fixed_params_dict, processes, chunksize, self.verbose > 0)
+            motion_model_used, n_params = determine_motion_models(self.ref_table, self.motion_models, self.fixed_params_dict, processes, self.verbose > 0)
 
         # Assign the determined motion models
         self.ref_table['motion_model_used'] = Column(motion_model_used, name='motion_model_used',
@@ -2169,6 +3193,17 @@ class MosaicSelfRef(object):
         if (keep_orig is not None) and (np.count_nonzero(keep_orig) > 0):
             for val in vals_orig.keys():
                 self.ref_table[val][keep_orig] = vals_orig[val]
+
+        # At a selection point, the averaged rows (one epoch or none) were
+        # not compared: their selection is the model they have.
+        if model_selection == 'bic' and np.any(simple_idxs):
+            if 'motion_model_selected' not in self.ref_table.colnames:
+                name_dtype = f'U{startables._MOTION_MODEL_NAME_WIDTH}'
+                self.ref_table['motion_model_selected'] = Column(
+                    np.full(len(self.ref_table), '', dtype=name_dtype),
+                    name='motion_model_selected')
+            used = self.ref_table['motion_model_used'][simple_idxs]
+            self.ref_table['motion_model_selected'][simple_idxs] = used
 
         return
 
@@ -2279,10 +3314,45 @@ class MosaicSelfRef(object):
         Returns
         -------
         None
+
+        Notes
+        -----
+        Each detection is matched, ambiguous or unmatched (see the status of
+        :func:`match.match`). final_unmatched and final_ambiguous decide what
+        happens to the last two:
+
+        'drop'
+            The detection is left out and recorded in
+            ``self.dropped_detections``, a Table with one row per dropped
+            detection: 'list_index', 'idx_in_list', 'name', 'x', 'y', 'm'
+            (transformed into the reference frame) and 'reason'
+            ('unmatched' or 'ambiguous').
+        'new_row'
+            The detection gets a new row right after its list is matched,
+            before the next list is, so a later list can match the same star
+            to that row. A new row starts Fixed at the detection's position;
+            the aggregate step after this method fits it like any other row.
+            Rows from ambiguous detections have 'from_ambiguous' True (the
+            column exists when final_ambiguous='new_row').
+
+        ``ref_table.meta`` gets one count per list for each outcome:
+        'final_n_matched', 'final_n_new_unmatched', 'final_n_new_ambiguous',
+        'final_n_dropped_unmatched' and 'final_n_dropped_ambiguous'.
         """
         # Ensure name_key exists (match_lists may be called without a prior align).
-        if self.name_match and 'name_key' not in self.ref_table.colnames:
-            self.ref_table['name_key'] = ref_name_keys(self.ref_table)
+        self.setup_name_keys()
+
+        # Which kinds of unpaired detection become new rows.
+        make_rows = {'unmatched': self.final_unmatched == 'new_row',
+                     'ambiguous': self.final_ambiguous == 'new_row'}
+        if make_rows['ambiguous'] and ('from_ambiguous' not in self.ref_table.colnames):
+            self.ref_table['from_ambiguous'] = np.zeros(len(self.ref_table), dtype=bool)
+
+        # Start the record of what this match leaves out or adds.
+        dropped = {key: [] for key in ('list_index', 'idx_in_list', 'name', 'x', 'y', 'm', 'reason')}
+        counts = {key: [] for key in ('final_n_matched', 'final_n_new_unmatched', 'final_n_new_ambiguous',
+                                      'final_n_dropped_unmatched', 'final_n_dropped_ambiguous')}
+
         for ii in range(self.N_lists):
             # Apply the XY transformation to a new copy of the starlist and
             # do one final match between the two (now transformed) lists.
@@ -2300,7 +3370,7 @@ class MosaicSelfRef(object):
 
             if self.name_match:
                 _keys = np.asarray(self.ref_table['name_key']).astype(str)
-            idx_lis, idx_ref, dr, dm = match.match(
+            idx_lis, idx_ref, dr, dm, status = match.match(
                 star_list_T['x'], star_list_T['y'], star_list_T['m'],
                 xref, yref, mref,
                 dr_tol=dr_tol, dm_tol=dm_tol, workers=workers,
@@ -2312,6 +3382,7 @@ class MosaicSelfRef(object):
                 name_dr_tol=self.name_match_dr_tol[-1] if self.name_match else None,
                 name_exclude=self.name_match_exclude if self.name_match else ('star',),
                 name_mode=self.name_match if self.name_match else 'override',
+                return_status=True,
             )
 
             if self.verbose > 0:
@@ -2319,10 +3390,57 @@ class MosaicSelfRef(object):
                 print(fmt.format(len(idx_lis), len(star_list_T), ii, dr.mean(), dr.std(), dm.mean(), dm.std()))
 
             copy_over_values(self.ref_table, self.star_lists[ii], star_list_T, ii, idx_ref, idx_lis)
+            self.store_detection_weights(self.star_lists[ii], ii, idx_ref, idx_lis)
 
-        return
+            # Unpaired detections that get a row now, so the later lists can
+            # match the same star to it.
+            is_new = np.zeros(len(status), dtype=bool)
+            for reason, on in make_rows.items():
+                if on:
+                    is_new |= (status == reason)
+            if np.any(is_new):
+                idx_lis_new, idx_ref_new = self.add_new_rows(
+                    self.star_lists[ii], star_list_T, ii, np.flatnonzero(~is_new))
 
-    def get_ref_list_from_table(self, epoch, processes=1, chunksize=None):
+                # Start Fixed at the detection, so predict_positions puts the
+                # row there for the next list.
+                if 'motion_model_used' in self.ref_table.colnames:
+                    self.ref_table['motion_model_used'][idx_ref_new] = 'Fixed'
+                if 'n_params' in self.ref_table.colnames:
+                    self.ref_table['n_params'][idx_ref_new] = motion_model.Fixed.n_params
+
+                # Mark the rows that may split an existing star.
+                if 'from_ambiguous' in self.ref_table.colnames:
+                    self.ref_table['from_ambiguous'][idx_ref_new] = (status[idx_lis_new] == 'ambiguous')
+
+            # Record the detections left out.
+            idx_drop = np.flatnonzero((status != 'matched') & ~is_new)
+            dropped['list_index'].append(np.full(len(idx_drop), ii, dtype=int))
+            dropped['idx_in_list'].append(idx_drop)
+            dropped['name'].append(np.asarray(star_list_T['name']).astype(str)[idx_drop])
+            for col in ('x', 'y', 'm'):
+                dropped[col].append(np.asarray(star_list_T[col], dtype=float)[idx_drop])
+            dropped['reason'].append(status[idx_drop])
+
+            # Count each outcome for this list.
+            counts['final_n_matched'].append(len(idx_lis))
+            for reason in ('unmatched', 'ambiguous'):
+                counts[f'final_n_new_{reason}'].append(int(np.count_nonzero(is_new & (status == reason))))
+                counts[f'final_n_dropped_{reason}'].append(int(np.count_nonzero(~is_new & (status == reason))))
+
+            if self.verbose > 0:
+                print(f'    Final match, list {ii:d}: new rows {np.count_nonzero(is_new):d}, '
+                      f'dropped {len(idx_drop):d} (unmatched or ambiguous)')
+
+        # Keep the drop record on the object and the counts in meta.
+        self.dropped_detections = Table({key: np.concatenate(vals) if len(vals) > 0 else np.zeros(0)
+                                         for key, vals in dropped.items()})
+        for key, vals in counts.items():
+            self.ref_table.meta[key] = vals
+
+        return None
+
+    def get_ref_list_from_table(self, epoch, processes=1):
         """
         Convert the averaged quantites in self.ref_table into a StarList object
         appropriate for the specified epoch.
@@ -2346,8 +3464,6 @@ class MosaicSelfRef(object):
         processes : int, optional
             Number of processes used if the motion models still need to be
             determined, by default 1.
-        chunksize : int, optional
-            Chunk size for that multiprocessing, by default None (auto).
 
         Returns
         -------
@@ -2367,7 +3483,7 @@ class MosaicSelfRef(object):
             # catalog vx/vy as 'Fixed' -- a row holding Linear parameters while
             # claiming to be Fixed, with n_params=1. Rows that later get fit are
             # re-classified against self.motion_models after the fit.
-            motion_model_used, n_params = determine_motion_models(self.ref_table, None, self.fixed_params_dict, processes, chunksize, self.verbose > 0)
+            motion_model_used, n_params = determine_motion_models(self.ref_table, None, self.fixed_params_dict, processes, self.verbose > 0)
             self.ref_table['motion_model_used'] = Column(motion_model_used, name='motion_model_used',
                                                      dtype=f'U{startables._MOTION_MODEL_NAME_WIDTH}')
             self.ref_table['n_params'] = Column(n_params, name='n_params', dtype=int)
@@ -2445,7 +3561,143 @@ class MosaicSelfRef(object):
 
         return
 
-    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, chunksize=None, mp_star_threshold=100_000, verbose=True):
+    def boot_fixed_params(self, idx_good, t0_arr):
+        """
+        Fixed motion-model parameters for the bootstrap's velocity draws.
+
+        Parameters
+        ----------
+        idx_good : numpy array, dtype=bool, shape = [len(self.ref_table)]
+            Rows of self.ref_table that enter the bootstrap.
+        t0_arr : array_like, shape = [idx_good.sum()]
+            Each bootstrapped star's output t0.
+
+        Returns
+        -------
+        fixed_params : dict
+            A copy of self.fixed_params_dict (or a new dict), with per-star
+            arrays cut to the bootstrapped rows and 't0' set to t0_arr.
+
+        Notes
+        -----
+        t0 is always fixed to each star's output t0, even when the run fixed
+        t0 itself: the column holds the value each fit used, which can differ
+        by star (reference stars keep the reference list's t0).
+        """
+
+        n_rows = len(self.ref_table)
+        fixed_params = {}
+
+        # Per-star arrays follow the rows the bootstrap keeps; scalars,
+        # strings and other-length values pass through unchanged.
+        for key, val in (self.fixed_params_dict or {}).items():
+            if (np.ndim(val) > 0) and (len(val) == n_rows):
+                fixed_params[key] = np.asarray(val)[idx_good]
+            else:
+                fixed_params[key] = val
+
+        # Hold t0 at each star's output t0.
+        fixed_params['t0'] = t0_arr
+
+        return fixed_params
+
+    def _bootstrap_list_inputs(self, ref_table, idx_good, jj, t_epoch):
+        """
+        What calc_bootstrap_errors needs of list jj in every iteration.
+
+        Parameters
+        ----------
+        ref_table : StarTable
+            The rows of self.ref_table in the bootstrap (idx_good).
+        idx_good : numpy array, dtype=bool
+            Which rows of self.ref_table those are.
+        jj : int
+            The list.
+        t_epoch : float
+            Its time.
+
+        Returns
+        -------
+        dict
+            'rows': the rows the list detects, and 'all': their original
+            values. 'good': the rows its transformation used, with 'list' and
+            'ref', their original and reference values (at t_epoch), and 'w',
+            their per-detection weights or None.
+        """
+        cols = ('x', 'y', 'm', 'xe', 'ye', 'me')
+        # As ndarrays: indexing and transforming Columns is much slower
+        orig = {c: np.array(ref_table[c + '_orig'][:, jj]) for c in cols}
+        name = np.asarray(ref_table['name'])
+        good = np.where((ref_table['used_in_trans'][:, jj] == True) & (~np.isnan(orig['x'])))[0]
+        rows = np.where(~(np.isnan(orig['x']) & np.isnan(orig['y']) & np.isnan(orig['m'])))[0]
+
+        ref_orig = self.get_ref_list_from_table(t_epoch)[idx_good]
+        assert np.all(np.asarray(ref_orig['name'])[good] == name[good])
+        w = None
+        if self.has_detection_weights and ('w' in ref_table.colnames):
+            w = np.asarray(ref_table['w'][good, jj], dtype=float)
+
+        return {'rows': rows, 'all': {'name': name[rows], **{c: orig[c][rows] for c in cols}},
+                'good': good, 'list': {'name': name[good], **{c: orig[c][good] for c in cols}},
+                'ref': {'name': name[good], **{c: np.array(ref_orig[c])[good] for c in cols}}, 'w': w}
+
+    def _bootstrap_transform_list(self, inputs, samp, jj, with_errors):
+        """
+        Refit list jj's transformation to one bootstrap sample and apply it.
+
+        Parameters
+        ----------
+        inputs : dict
+            _bootstrap_list_inputs' output for the list. Not modified.
+        samp : numpy array of int
+            The sample: positions in inputs['good'].
+        jj : int
+            The list.
+        with_errors : bool
+            Also transform xe, ye and me.
+
+        Returns
+        -------
+        dict
+            The transformed x, y, m (xe, ye, me) of the rows the list detects.
+        """
+        ref_boot = {c: v[samp] for c, v in inputs['ref'].items()}
+        list_boot = {c: v[samp] for c, v in inputs['list'].items()}
+
+        weight = None
+        if self.trans_weighting is not None:
+            # The weights need the list's errors in the reference frame's
+            # units: its final transformation is close enough for that
+            list_boot_T = StarList(**list_boot)
+            if self.mag_trans:
+                list_boot_T.transform_xym(self.trans_list[jj])
+            else:
+                list_boot_T.transform_xy(self.trans_list[jj])
+            weight = self.get_weights_for_lists(StarList(**ref_boot), list_boot_T)
+
+        # Per-detection weights, as in the fit (w == 0 detections are
+        # never used_in_trans, so they are not drawn).
+        if inputs['w'] is not None:
+            weight = self.apply_detection_weights(weight, inputs['w'][samp])
+
+        # Refit the transformation this epoch ended on, so with the arguments
+        # that produced it: the LAST iteration's, for THIS list.
+        trans = self.trans_class.derive_transform(list_boot['x'], list_boot['y'],
+                                                  ref_boot['x'], ref_boot['y'],
+                                                  **self.trans_args[-1][jj],
+                                                  m=list_boot['m'], mref=ref_boot['m'],
+                                                  weights=weight, mag_trans=self.mag_trans)
+
+        # Apply it to every star the list detects
+        cols = ('x', 'y', 'm', 'xe', 'ye', 'me') if with_errors else ('x', 'y', 'm')
+        starlist_T = StarList(**{c: inputs['all'][c] for c in ('name',) + cols})
+        if self.mag_trans:
+            starlist_T.transform_xym(trans)
+        else:
+            starlist_T.transform_xy(trans)
+        return {c: np.array(starlist_T[c], dtype=float) for c in cols}
+
+    def calc_bootstrap_errors(self, n_boot=100, seed=None, boot_epochs_min=-1, calc_vel_in_bootstrap=True, update_errors=False, processes=1, verbose=True):
         """
         Function to calculate bootstrap errors for the transformations as well
         as the proper motions. For each iteration, this will:
@@ -2475,10 +3727,6 @@ class MosaicSelfRef(object):
             (e.g., not for each iteration of the starlist for matching), by default 100
         seed : int, optional
             Random seed for reproducible bootstrap results, by default None.
-        mp_star_threshold : int, optional
-            Minimum number of stars needing the per-star fitting path before a
-            multiprocessing Pool is used, even when processes > 1. See
-            :meth:`fit`, by default 100_000.
         boot_epochs_min : int, optional
             In order to be included in bootstrap analysis, non-reference stars must be detected in
             at least boot_epochs_min epochs. If boot_epochs_min = -1, then all stars will
@@ -2491,11 +3739,14 @@ class MosaicSelfRef(object):
            calculate position alignment errors, by default True
         update_errors : boolean, optional
             If True, save the starlist errors as xe_list, bootstrap errors as xe_boot, and their quad sum as xe (and likewise for ye and me). If False (default), leave the starlist errors in place as xe and bootstrap errors as xe_boot.
+            Once xe_list exists, a repeat call keeps it and sets xe to its quad sum with the new xe_boot.
             By default False.
         processes : int, optional
-            Number of processes to use for parallel processing, maximum os.cpu_count(), by default 1 (no multiprocessing)
-        chunksize : int, optional
-            Chunk size for multiprocessing, by default None (auto)
+            Number of bootstrap iterations to run at the same time, by default 1. They run in threads,
+            not separate processes. The random draws are made in the calling thread and summed in order,
+            so the result does not depend on processes. It saves time mainly with calc_vel_in_bootstrap,
+            where each thread holds its own copy of the transformed positions of every star in every list.
+            It does not speed up Orbit fits, which are solved one star at a time.
         verbose : boolean, optional
             Print verbose information or not, by default True
 
@@ -2509,10 +3760,17 @@ class MosaicSelfRef(object):
         If calc_vel_in_bootstrap:
         '<param>_err_boot', 1D column: bootstrap uncertainties in <param> for motion model fit
 
-        For stars that fail boot_epochs_min criteria, np.nan is used
+        For stars that fail boot_epochs_min criteria, np.nan is used. '<param>_err_boot' is also
+        np.nan for a star that lost its motion model, or whose orbit fit failed, in any iteration,
+        and for a star whose motion the fit held (update_ref_motion False), which is not refit.
+
+        Calling it again replaces these columns. '<param>_err_boot' columns from an earlier call
+        are removed first, so a call with calc_vel_in_bootstrap=False leaves none behind.
         """
         # First, assert than n_boot > 0
         assert n_boot > 0, f'{n_boot=} is not possive!'
+        if processes < 1:
+            raise ValueError(f'processes must be at least 1, got {processes!r}')
 
         ref_table = StarTable(self.ref_table, copy=True)
         n_epochs = len(ref_table['x'][0])
@@ -2528,14 +3786,6 @@ class MosaicSelfRef(object):
         else:
             idx_good = np.ones(len(ref_table), dtype=bool)
 
-        # Initialize sums for output
-        x_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        x2_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        y_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        y2_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        m_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-        m2_boot_sum = np.zeros((len(ref_table['x']), n_epochs))
-
         # Set up motion model parameters
         if 'motion_model_used' in ref_table.keys():
             motion_model_list = np.unique(ref_table['motion_model_used']).tolist()
@@ -2548,211 +3798,133 @@ class MosaicSelfRef(object):
             motion_model_list.append('Fixed')
 
         motion_col_list = motion_model.motion_model_param_names(motion_model_list, with_errors=False, with_fixed=False)
-        if calc_vel_in_bootstrap:
-            motion_boot_sum = {}
-            motion2_boot_sum = {}
-            for col in motion_col_list:
-                motion_boot_sum[col] = np.zeros((len(ref_table['x'])))
-                motion2_boot_sum[col] = np.zeros((len(ref_table['x'])))
-
         all_mm_map = motion_model.motion_model_map()
         motion_model_list = [all_mm_map[mm_name] for mm_name in motion_model_list]
+        init_col_list = [col for mm in motion_model_list if mm.demote == 'on-missing-init'
+                         for col in mm.fit_param_names if col in ref_table.colnames]
+        # Stars whose motion the fit held (update_ref_motion False) were not
+        # fit, so they have no motion error to bootstrap: they are not refit
+        # in the draws, and their '<param>_err_boot' is NaN.
+        frozen = motion_model.frozen_motion_mask(ref_table)
         # Each draw needs as many distinct epochs as model selection does, so
         # a star keeps its model in every draw (capped at the epochs there are).
-        motion_boot_min_epochs = np.max([mm.required_epochs() for mm in motion_model_list])
+        run_min_epochs = getattr(self, 'min_epochs', None)
+        motion_boot_min_epochs = np.max([mm.required_epochs(run_min_epochs)
+                                         for mm in motion_model_list])
 
-        ### IF MEMORY PROBLEMS HERE:
-        ### DEFINE MEAN, STD VARIABLES AND BUILD THEM RATHER THAN SAVING FULL ARRAY
-        ### DECREASE PRECISION ON ARRAYS (32 bit instead of 64: dtype=np.float32)
-        ### AT SOME POINT, NEED TO CONVERT BACK (LOOK UP HOW TO DO THIS CAREFULLY)
-        rng = np.random.default_rng(seed)
-        for ii in tqdm(range(n_boot), desc='Bootstrap iterations', disable=not verbose):
-            # Recalculate transformations using bootstrap sample of
-            # reference stars. Use a loop for each epoch here, so we
-            # can handle case where different reference stars are used
-            # in different epochs
+        # Fixed parameters for the velocity draws. t0 is always each star's
+        # own output t0 (so we get a reasonable error on x0, y0), even when
+        # the run fixed t0: the column holds what the fit used, which can
+        # differ by star (e.g. reference stars keep the reference list's t0).
+        boot_fixed_params = self.boot_fixed_params(idx_good, t0_arr)
 
-            # Initialize data arrays
-            x_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            y_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            m_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            xe_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            ye_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
-            me_trans_arr = np.ones((len(ref_table['x']), n_epochs)) * -999
+        # Everything that is the same in every iteration, once per list
+        n_rows = len(ref_table)
+        boot_lists = [self._bootstrap_list_inputs(ref_table, idx_good, jj, t_arr[jj])
+                      for jj in range(n_epochs)]
 
-            for jj in range(n_epochs):
-                # Extract bootstrap sample of matched reference stars for this epoch
-                good = np.where((ref_table['used_in_trans'][:,jj] == True) & (~np.isnan(ref_table['x_orig'][:,jj])))[0]
-                samp_idx = rng.choice(good, len(good), replace=True)
-
-                # Get reference star positions in particular epoch from ref_list.
-                t_epoch = t_arr[jj]
-                ref_orig = self.get_ref_list_from_table(t_epoch, processes=processes, chunksize=chunksize)[idx_good]
-
-                ## Get idx of reference stars in bootstrap sample in the ref_orig.
-                ## Then, use these to build reference starlist for the alignment
-                #idx_tmp = []
-                #for ff in range(len(samp_idx)):
-                #    name_tmp = ref_table['name'][idx_ref][samp_idx[ff]]
-                #    foo = np.where(ref_orig['name'] == name_tmp)[0][0]
-                #    idx_tmp.append(foo)
-
-                ref_boot = StarList(name=ref_orig['name'][samp_idx],
-                                       x=ref_orig['x'][samp_idx],
-                                       y=ref_orig['y'][samp_idx],
-                                       m=ref_orig['m'][samp_idx],
-                                       xe=ref_orig['xe'][samp_idx],
-                                       ye=ref_orig['ye'][samp_idx],
-                                       me=ref_orig['me'][samp_idx])
-
-                # Now build star list with original positions of the reference stars
-                # in the bootstrap sample
-                starlist_boot = StarList(name=ref_table['name'][samp_idx],
-                                         x=ref_table['x_orig'][:,jj][samp_idx],
-                                         y=ref_table['y_orig'][:,jj][samp_idx],
-                                         m=ref_table['m_orig'][:,jj][samp_idx],
-                                         xe=ref_table['xe_orig'][:,jj][samp_idx],
-                                         ye=ref_table['ye_orig'][:,jj][samp_idx],
-                                         me=ref_table['me_orig'][:,jj][samp_idx])
-
-                # Sanity check: makes sure names match between ref_boot and starlist_boot,
-                # since they need to line up
-                assert np.all(ref_boot['name'] == starlist_boot['name'])
-
-                # Calculate weights based on weights keyword. If weights desired, will need to
-                # make starlist objects for this
-                if self.trans_weighting is not None:
-                    # In order for weights calculation to work, we need to apply a transformation
-                    # to the star_list_T so it is in the same units as ref_boot. So, we'll apply
-                    # the final transformation for the epoch to get close enough for the
-                    # purposes of the bootstrap calculation
-                    starlist_boot_T = StarList(starlist_boot, copy=True)
-                    if self.mag_trans:
-                        starlist_boot_T.transform_xym(self.trans_list[jj])
-                    else:
-                        starlist_boot_T.transform_xy(self.trans_list[jj])
-
-                    weight = self.get_weights_for_lists(ref_boot, starlist_boot_T)
-                else:
-                    weight = None
-
-                # Recalculate transformation
-                # The bootstrap re-derives the transformation this epoch actually
-                # ended on -- self.trans_list[jj], applied just above for the
-                # weights -- so it has to use the arguments that produced it:
-                # the LAST iteration's, for THIS list. It used to read
-                # trans_args[0], which on a rising-order schedule bootstrapped a
-                # lower order than the fit it was quoting errors for (pass 3
-                # here runs order 2 then 3, so the errors came from an order-2
-                # refit). Splatting the whole dict rather than pulling 'order'
-                # out also carries any other transformation argument across.
-                trans = self.trans_class.derive_transform(starlist_boot['x'], starlist_boot['y'],
-                                                                   ref_boot['x'], ref_boot['y'],
-                                                                   **self.trans_args[-1][jj],
-                                                                   m=starlist_boot['m'], mref=ref_boot['m'],
-                                                                   weights=weight, mag_trans=self.mag_trans)
-                #print(jj)
-
-                # Apply transformation to *all* orig positions in this epoch. Need to make a new
-                # FLYSTAR starlist object with the original positions for this. We don't
-                # use the original starlist itself (i.e. self.star_lists[jj])
-                # because we want to preserve the matched order of ref_table
-                starlist = StarList(name=ref_table['name'], x=ref_table['x_orig'][:,jj],
-                                               y=ref_table['y_orig'][:,jj],
-                                               m=ref_table['m_orig'][:,jj],
-                                               xe=ref_table['xe_orig'][:,jj],
-                                               ye=ref_table['ye_orig'][:,jj],
-                                               me=ref_table['me_orig'][:,jj])
-                starlist_T = StarList(starlist, copy=True)
-                if self.mag_trans:
-                    starlist_T.transform_xym(trans)
-                else:
-                    starlist_T.transform_xy(trans)
-
-                # Add output to pos arrays
-                x_trans_arr[:,jj] = starlist_T['x']
-                y_trans_arr[:,jj] = starlist_T['y']
-                m_trans_arr[:,jj] = starlist_T['m']
-                xe_trans_arr[:,jj] = starlist_T['xe']
-                ye_trans_arr[:,jj] = starlist_T['ye']
-                me_trans_arr[:,jj] = starlist_T['me']
-
-            # Sum each value as its difference from the first iteration's.
-            # Summing the raw values (positions up to hundreds of arcsec) and
-            # their squares leaves the variance -- often ~1e-14 -- to
-            # cancellation between two nearly equal sums, which rounds a small
-            # spread to 0, or below 0 and so to a NaN error.
-            if ii == 0:
-                x_shift, y_shift, m_shift = x_trans_arr.copy(), y_trans_arr.copy(), m_trans_arr.copy()
-            x_boot_sum += x_trans_arr - x_shift
-            x2_boot_sum += (x_trans_arr - x_shift)**2
-            y_boot_sum += y_trans_arr - y_shift
-            y2_boot_sum += (y_trans_arr - y_shift)**2
-            if self.mag_trans:
-                m_boot_sum += m_trans_arr - m_shift
-                m2_boot_sum += (m_trans_arr - m_shift)**2
-
-            # t2 = time.time()
-            #print('=================================================')
-            #print('Time to do {0} epochs: {1}s'.format(n_epochs,  t2-t1))
-            #print('=================================================')
-
-            # Finally, calculate proper motions for this bootstrap iteration
-            # for each star, if desired. Draw a full-sample bootstrap over the epochs
-            # for each star, and then run it through the startable fit_velocities machinery
-            if calc_vel_in_bootstrap:
-                boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
-                while len(np.unique(boot_idx)) < min(motion_boot_min_epochs, n_epochs):
+        def draws():
+            """The random draws of each iteration: the reference stars of each list, then the epochs."""
+            rng = np.random.default_rng(seed)
+            for _ in range(n_boot):
+                samples = [rng.choice(len(inp['good']), len(inp['good']), replace=True) for inp in boot_lists]
+                boot_idx = None
+                if calc_vel_in_bootstrap:
                     boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
-                t_boot = t_arr[boot_idx]
+                    while len(np.unique(boot_idx)) < min(motion_boot_min_epochs, n_epochs):
+                        boot_idx = rng.choice(np.arange(0, n_epochs, 1), size=n_epochs)
+                yield samples, boot_idx
 
-                star_table = StarTable(name=ref_table['name'],
-                                        x=x_trans_arr[:,boot_idx],
-                                        y=y_trans_arr[:,boot_idx],
-                                        m=m_trans_arr[:,boot_idx],
-                                        xe=xe_trans_arr[:,boot_idx],
-                                        ye=ye_trans_arr[:,boot_idx],
-                                        me=me_trans_arr[:,boot_idx],
-                                        t=np.tile(t_boot, (len(ref_table),1)))
-                if 'motion_model_used' in ref_table.columns:
-                    star_table['motion_model_input'] = ref_table['motion_model_used']
+        def run_draw(draw):
+            """
+            One iteration: the transformed detections, {'x', 'y', 'm'} with the lists one after another,
+            and the motion parameters fit to them (None without calc_vel_in_bootstrap).
+            """
+            samples, boot_idx = draw
+            out = [self._bootstrap_transform_list(inp, samp, jj, calc_vel_in_bootstrap)
+                   for jj, (inp, samp) in enumerate(zip(boot_lists, samples))]
+            positions = {c: np.concatenate([o[c] for o in out]) for c in ('x', 'y', 'm')}
+            if not calc_vel_in_bootstrap:
+                return positions, None
 
-                # Now, do proper motion calculation, making sure to fix t0 to the
-                # orig value (so we can get a reasonable error on x0, y0)
-                if self.fixed_params_dict is None:
-                    fixed_params_dict = {'t0': t0_arr}
-                elif 't0' not in self.fixed_params_dict.keys():
-                    fixed_params_dict = self.fixed_params_dict.copy()
-                    fixed_params_dict['t0'] = t0_arr
+            # Calculate proper motions for this iteration: a full-size bootstrap
+            # sample over the epochs, run through the StarTable motion fits
+            columns = {}
+            for c in ('x', 'y', 'm', 'xe', 'ye', 'me'):
+                columns[c] = np.full((n_rows, n_epochs), np.nan)
+                for kk, jj in enumerate(boot_idx):
+                    columns[c][boot_lists[jj]['rows'], kk] = out[jj][c]
+            star_table = StarTable(name=ref_table['name'], t=np.tile(t_arr[boot_idx], (n_rows, 1)), **columns)
+            if 'motion_model_used' in ref_table.columns:
+                star_table['motion_model_input'] = ref_table['motion_model_used']
+            # Models fit from initial values (Orbit) start at the star's own fit
+            for col in init_col_list:
+                star_table[col] = np.array(ref_table[col], dtype=float)
+            # fit_motion_models skips the frozen stars.
+            if np.any(frozen):
+                star_table['update_ref_motion'] = ~frozen
 
-                star_table.fit_motion_models(
-                    motion_models=self.motion_models,
-                    fixed_params_dict=fixed_params_dict,
-                    weighting=self.vel_weighting,
-                    absolute_sigma=self.absolute_sigma,
-                    processes=processes,
-                    chunksize=chunksize,
-                    mp_star_threshold=mp_star_threshold,
-                    verbose=False
-                )
+            # The final choice (motion_model_used) is the ceiling; no
+            # models are compared, and the same gates apply.
+            star_table.fit_motion_models(
+                motion_models=self.motion_models,
+                fixed_params_dict=dict(boot_fixed_params),
+                weighting=self.vel_weighting,
+                absolute_sigma=self.absolute_sigma,
+                verbose=False,
+                min_epochs=getattr(self, 'min_epochs', None),
+                min_baseline=getattr(self, 'min_baseline', None)
+            )
 
-                # Save proper motion fit results to output arrays, as
-                # differences from the first iteration's (see above)
-                if ii == 0:
-                    motion_shift = {col: np.array(star_table[col], dtype=float) for col in motion_col_list}
-                for col in motion_col_list:
-                    d = np.asarray(star_table[col], dtype=float) - motion_shift[col]
-                    motion_boot_sum[col] += d
-                    motion2_boot_sum[col] += d**2
+            # Quick check to make sure bootstrap calc was valid: output t0 should be
+            # same as input t0_arr, since we used fixed_t0 option. Frozen stars
+            # are not fit, so they are left out (all frozen: no t0 column).
+            if 't0' in star_table.colnames:
+                np.testing.assert_array_equal(np.asarray(star_table['t0'])[~frozen],
+                                              np.asarray(t0_arr)[~frozen])
 
-                # Quick check to make sure bootstrap calc was valid: output t0 should be
-                # same as input t0_arr, since we used fixed_t0 option
-                np.testing.assert_array_equal(star_table['t0'], t0_arr)
+            # A model that no star kept in this draw leaves no column: NaN,
+            # as for a star that loses its model while others keep it.
+            motions = {col: np.array(star_table[col], dtype=float) if col in star_table.colnames
+                       else np.full(n_rows, np.nan) for col in motion_col_list}
+            # An orbit fit that fails returns its initial elements. Counted as
+            # a result, they would make the error too small.
+            if 'orb_fit_converged' in star_table.colnames:
+                failed = ~np.array(star_table['orb_fit_converged'], dtype=bool)
+            else:
+                failed = np.ones(n_rows, dtype=bool)
+            for col in motion_model.Orbit.fit_param_names:
+                if col in motions:
+                    motions[col][failed] = np.nan
 
-                #t3 = time.time()
-                #print('=================================================')
-                #print('Time to calc proper motions: {0}s'.format(t3-t2))
-                #print('=================================================')
+            # Frozen stars were not fit: no motion error.
+            for col in motions:
+                motions[col][frozen] = np.nan
+
+            return positions, motions
+
+        # Sum each value as its difference from the first iteration's.
+        # Summing the raw values (positions up to hundreds of arcsec) and
+        # their squares leaves the variance -- often ~1e-14 -- to
+        # cancellation between two nearly equal sums, which rounds a small
+        # spread to 0, or below 0 and so to a NaN error.
+        first, sums = {}, {}
+
+        def add(group, values):
+            for c, v in values.items():
+                key = (group, c)
+                if key not in first:
+                    first[key] = v
+                    sums[key] = [np.zeros(v.shape), np.zeros(v.shape)]
+                d = v - first[key]
+                sums[key][0] += d
+                sums[key][1] += d**2
+
+        for positions, motions in tqdm(_ordered_thread_map(run_draw, draws(), processes), total=n_boot,
+                                       desc='Bootstrap iterations', disable=not verbose):
+            add('pos', positions)
+            if motions is not None:
+                add('motion', motions)
 
         # Calculate the bootstrap error values: the standard deviation over the
         # iterations, from the sums of the differences. Clip the variance at 0
@@ -2760,14 +3932,21 @@ class MosaicSelfRef(object):
         def boot_std(s, s2):
             return np.sqrt(np.clip(s2/n_boot - (s/n_boot)**2, 0, None))
 
-        x_err_b = boot_std(x_boot_sum, x2_boot_sum)
-        y_err_b = boot_std(y_boot_sum, y2_boot_sum)
-        m_err_b = boot_std(m_boot_sum, m2_boot_sum)
+        # Back to one column per list, NaN where a star is not detected
+        ends = np.cumsum([len(inp['rows']) for inp in boot_lists])
+        pos_err = {}
+        for c in ('x', 'y', 'm'):
+            if c == 'm' and not self.mag_trans:
+                pos_err[c] = np.zeros((n_rows, n_epochs))
+                continue
+            pos_err[c] = np.full((n_rows, n_epochs), np.nan)
+            for jj, err in enumerate(np.split(boot_std(*sums['pos', c]), ends[:-1])):
+                pos_err[c][boot_lists[jj]['rows'], jj] = err
 
         motion_data_err = {}
         if calc_vel_in_bootstrap:
             for col in motion_col_list:
-                motion_data_err[col] = boot_std(motion_boot_sum[col], motion2_boot_sum[col])
+                motion_data_err[col] = boot_std(*sums['motion', col])
         else:
             for col in motion_col_list:
                 motion_data_err[col] = np.nan
@@ -2775,16 +3954,22 @@ class MosaicSelfRef(object):
         # Add summary statistics to *original* ref_table, i.e. ref_table
         # hanging off of mosaic object.
         col_heads_2D = ['xe_boot', 'ye_boot', 'me_boot']
-        data_dict = {'xe_boot': x_err_b, 'ye_boot': y_err_b, 'me_boot': m_err_b}
+        data_dict = {'xe_boot': pos_err['x'], 'ye_boot': pos_err['y'], 'me_boot': pos_err['m']}
         for col in motion_col_list:
             data_dict[col+'_err_boot'] = motion_data_err[col]
+
+        # A repeat call replaces the columns of the last one. Motion errors
+        # from an earlier call that this one does not recompute are removed,
+        # so none are left over from a different bootstrap.
+        stale = [c for c in self.ref_table.colnames if c.endswith('_err_boot')]
+        self.ref_table.remove_columns(stale)
 
         for ff in col_heads_2D:
             col = Column(np.ones((len(self.ref_table), n_epochs)), name=ff)
             col.fill(np.nan)
 
             col[idx_good] = data_dict[ff]
-            self.ref_table.add_column(col)
+            self.ref_table[ff] = col
 
         # # Calculate chi^2 with bootstrap positional errors
         # # Determine which motion model to use:
@@ -2804,8 +3989,12 @@ class MosaicSelfRef(object):
             x_pred = x_pred[:, np.newaxis]
         if np.ndim(y_pred) == 1:
             y_pred = y_pred[:, np.newaxis]
-        xe_comb = np.hypot(self.ref_table['xe'], self.ref_table['xe_boot'])
-        ye_comb = np.hypot(self.ref_table['ye'], self.ref_table['ye_boot'])
+        # The starlist errors: xe_list once an earlier call with
+        # update_errors=True has folded a bootstrap error into xe.
+        xe_list = self.ref_table['xe_list'] if 'xe_list' in self.ref_table.colnames else self.ref_table['xe']
+        ye_list = self.ref_table['ye_list'] if 'ye_list' in self.ref_table.colnames else self.ref_table['ye']
+        xe_comb = np.hypot(xe_list, self.ref_table['xe_boot'])
+        ye_comb = np.hypot(ye_list, self.ref_table['ye_boot'])
         data_dict['chi2_x_boot'] = np.nansum((self.ref_table['x'] - x_pred)**2 / xe_comb**2, axis=1)
         data_dict['chi2_y_boot'] = np.nansum((self.ref_table['y'] - y_pred)**2 / ye_comb**2, axis=1)
         for ff in ['chi2_x_boot', 'chi2_y_boot']:
@@ -2813,7 +4002,7 @@ class MosaicSelfRef(object):
             col.fill(np.nan)
 
             col[idx_good] = data_dict[ff][idx_good]
-            self.ref_table.add_column(col)
+            self.ref_table[ff] = col
 
         # Now handle the velocities, if they were calculated
         if calc_vel_in_bootstrap:
@@ -2824,7 +4013,7 @@ class MosaicSelfRef(object):
                 col.fill(np.nan)
 
                 col[idx_good] = data_dict[ff]
-                self.ref_table.add_column(col)
+                self.ref_table[ff] = col
 
         if verbose:
             print('===================================')
@@ -2832,9 +4021,11 @@ class MosaicSelfRef(object):
             print('===================================')
 
         if update_errors:
-            self.ref_table['xe_list'] = self.ref_table['xe']
-            self.ref_table['ye_list'] = self.ref_table['ye']
-            self.ref_table['me_list'] = self.ref_table['me']
+            # Keep the starlist errors from the first such call: a repeat
+            # call adds its bootstrap error to them, not to the last total.
+            for c in ('xe', 'ye', 'me'):
+                if c + '_list' not in self.ref_table.colnames:
+                    self.ref_table[c + '_list'] = self.ref_table[c]
             self.ref_table['xe'] = np.hypot(self.ref_table['xe_list'], self.ref_table['xe_boot'])
             self.ref_table['ye'] = np.hypot(self.ref_table['ye_list'], self.ref_table['ye_boot'])
             self.ref_table['me'] = np.hypot(self.ref_table['me_list'], self.ref_table['me_boot'])
@@ -2900,9 +4091,13 @@ class MosaicToRef(MosaicSelfRef):
         name_match=False,
         name_match_dr_tol=None,
         name_match_exclude=('star',),
+        ambiguous='new_row',
+        final_unmatched='drop',
+        final_ambiguous='drop',
         # Reference behavior (MosiacToRef specific)
         use_ref_new=False,
         update_ref_orig=False,
+        keep_ref_orig='footprint',
         # Transformation parameters
         trans_class=transforms.PolyTransform,
         trans_args={'order': 1},
@@ -2922,8 +4117,13 @@ class MosaicToRef(MosaicSelfRef):
         fixed_params_dict=None,
         vel_weights='var',
         absolute_sigma=True,
+        min_epochs=None,
+        min_baseline=None,
+        model_selection='count',
+        model_selection_at='iteration',
         # Advanced options
         inherit_n_detect=True,
+        keep_columns=None,
         iter_callback=None,
         save_path=None,
         save_plot=True,
@@ -2946,17 +4146,28 @@ class MosaicToRef(MosaicSelfRef):
             An array or list of flystar.starlists.StarList objects (which are Astropy Tables).
             There should be one for each starlist and they must contain 'x', 'y', and 'm' columns.
 
-            Note that there is an optional weights column called 'w'. If this column exists
-            in any of the lists, it will be queried to determine if an individual star can be
-            used to derive the transformations between starlists. This is the most flexible way
-            to allow you to determine, as a function of time and star, which ones are good enough
-            in the transformation. Note that just because it can be used (i.e. w_in=1),
-            doesn't meant that it will be used. The mag limits and outliers still take precedence.
-            Note also that the weights that go into the transformation are
+            Each starlist may carry a per-detection weight column 'w' (finite,
+            >= 0). It decides, epoch by epoch, which detections help derive that
+            list's transformation, and how much:
 
-                star_list['w'] * ref_list['w'] * weight_from_keyword (see the weights parameter)
+            w == 0
+                The detection takes no part in the transformation: not in the
+                initial guess, the transformation match, the outlier
+                rejection, the fit or the bootstrap. It is still matched and
+                averaged into the output.
+            w > 0
+                The detection may be used, and its fit weight is
+                w * weight_from_keyword (see trans_weights).
 
-            for those stars not trimmed out by the other criteria.
+            A list without 'w' has w = 1 everywhere. A starlist's own
+            'use_in_trans' column is an alias for w in {0, 1}: False means
+            w = 0. With both columns, the weight is w where use_in_trans is
+            True and 0 where it is False. A usable detection can still be left
+            out by mag_lim or the outlier rejection. There is no reference-side
+            w: reference stars are selected by the reference table's
+            'use_in_trans', as before. When any list has 'w' or 'use_in_trans',
+            ref_table carries each matched detection's weight in a per-list
+            'w' column.
 
 
         reflist_vertex : array, optional
@@ -3024,7 +4235,9 @@ class MosaicToRef(MosaicSelfRef):
             leave ambiguous. See match.match, Notes. Names starting with any
             string in ``name_match_exclude`` are anonymous. Rows added during
             the alignment keep their plain starlist name in a 'name_key'
-            column, so later lists can match them by name. Name pairs enter
+            column, so later lists can match them by name; if another row
+            already holds that name, the key is blank and the row is matched
+            by position only. Name pairs enter
             the transformation only for use_in_trans rows, and are still
             subject to outlier rejection. By default False (positions and
             magnitudes only; output unchanged).
@@ -3036,6 +4249,33 @@ class MosaicToRef(MosaicSelfRef):
         name_match_exclude : tuple of str, optional
             Name prefixes that mark a star as anonymous, by default
             ('star',).
+        ambiguous : {'new_row', 'drop'}, optional
+            What the iterations do with an ambiguous detection: one that had
+            a reference candidate inside dr_tol (and dm_tol), but was matched
+            to none, because no candidate won clearly or its candidate went
+            to another detection (see :class:`MosaicSelfRef`).
+            'new_row' (default, the earlier behavior) adds it as a new row,
+            like an unmatched detection; such rows can duplicate an existing
+            star. 'drop' leaves it out of this list's rows for the iteration.
+            Unmatched detections, with no candidate, always become new rows
+            in the iterations: that is how stars missing from the reference
+            are found.
+        final_unmatched : {'drop', 'new_row'}, optional
+            What the final re-match (:meth:`match_lists`) does with a
+            detection that has no reference candidate. 'drop' (default, the
+            earlier behavior) leaves it out of the output and records it in
+            ``self.dropped_detections``. 'new_row' adds a row for it, right
+            after its list is matched, so later lists can match the same
+            star to that row: a star found in several lists gets one row.
+        final_ambiguous : {'drop', 'new_row'}, optional
+            The same for an ambiguous detection in the final re-match. 'drop'
+            (default) records it in ``self.dropped_detections``; 'new_row'
+            adds a row for it and marks it in the boolean column
+            ``from_ambiguous``, since such a row may split an existing star.
+            Cost of 'new_row' for both (35-list mosaics, see
+            docs/benchmark_alignment.rst): 5-11% more runtime; memory grows
+            with the rows added (2x on a crowded field where the final pass
+            added 14,000 rows to 10,000).
 
         use_ref_new : boolean, optional
             Each pass, new stars are matched and added to the ref_table. However, we don't
@@ -3056,7 +4296,53 @@ class MosaicToRef(MosaicSelfRef):
             newly identified stars that end up in ref_table will always be updated; but not always
             used for transformation fitting.
 
+            In the final catalog, a reference star's motion model and its
+            parameters come from the catalog only with update_ref_orig=False,
+            or when the star is frozen (update_ref_motion=False). With True,
+            'periter' or 'atend', every other reference star gets the model
+            fit to the lists' detections, and nothing of the catalog's motion
+            model is carried over: a star with too few epochs for its catalog
+            model is demoted, even a model that would otherwise be held on its
+            catalog values (an Orbit with elements); a star detected once is
+            Fixed at that detection; and a star with no detections, kept by
+            keep_ref_orig, is Empty. During the iterations catalog values are
+            still used to predict positions for matching. The output column
+            'motion_model_from_ref' is True on the rows whose motion model is
+            the catalog's.
+
             See also update_ref_motion in ref_list below.
+
+        keep_ref_orig : bool or 'footprint', optional
+            Which reference-list rows (``ref_orig``) survive the cleanup that
+            removes rows with no detections, after each iteration and after
+            the final pass.
+
+            False
+                Remove them like any other row.
+            'footprint'
+                Keep those whose catalog position falls inside the lists'
+                footprint: the union of the convex hulls of each list's
+                detections, transformed into the reference frame. Catalog
+                stars outside every list are removed.
+            True
+                Keep all of them, including catalog stars that no list
+                covers.
+
+            During the iterations a kept row with no detections gets its
+            catalog values back (position, magnitude and motion model), so
+            the next pass matches against the catalog rather than against a
+            refit with no data. In the final catalog such a row has
+            ``n_detect = 0``. With update_ref_orig=False, or when the star is
+            frozen (``update_ref_motion`` False), it keeps its catalog
+            values; otherwise it is ``Empty``, with NaN parameters and
+            infinite errors. By default 'footprint'. On 35-list mosaics either
+            setting costs under 4% runtime.
+
+            Every cleanup is recorded: ``self.removed_rows`` holds one entry
+            per cleanup (the stage, and the removed rows' names and
+            ``ref_orig`` flags), and ``ref_table.meta`` holds the counts in
+            'n_removed_rows', 'n_removed_ref_orig' and 'n_kept_ref_orig',
+            one value per cleanup.
 
         update_ref_motion (ref_list column) : bool per star, optional
             A boolean column on the input ref_list (and ref_table) that
@@ -3206,6 +4492,44 @@ class MosaicToRef(MosaicSelfRef):
             Either 'var' (def) or 'std', depending on whether you want to weight the motion model
             fits by the variance or standard deviation of the position data
 
+        min_epochs : dict or None, optional
+            Per-run minimum number of distinct epochs before a model is
+            chosen, from model name to count, e.g. {'Parallax': 4}. A model
+            left out uses its class attribute (MotionModel.min_epochs). Not
+            for 'Empty' or 'Fixed'. By default None.
+        min_baseline : dict or None, optional
+            Per-run minimum time span of a star's detections before a model
+            is chosen, from model name to span in the units of t, e.g.
+            {'Linear': 1.0, 'Acceleration': 4.0}. A star below it is demoted
+            like a star with too few epochs (a held Orbit is not). Not for
+            'Empty' or 'Fixed'. By default None (no baseline gate). Costs
+            under 7% runtime on 35-list mosaics; on lists spanning a fraction
+            of the motion's time scale it can save much more, by keeping
+            Linear fits from fragmenting the mosaic.
+        model_selection : {'count', 'bic'}, optional
+            How each star's motion model is chosen. 'count' (default): the
+            most complex model its epochs (and min_baseline) support. 'bic':
+            at the selection points set by model_selection_at, each star is
+            fit with every model those checks allow and keeps the one with
+            the lowest BIC = chi2_x + chi2_y + k ln(2N) (k fit parameters, N
+            valid epochs); motion_model_input stays a ceiling. The choice is
+            written to 'motion_model_selected' and each candidate's BIC to
+            'bic_<model>'. Requires xe and ye. With vel_weights='std' the
+            chi2 is not on its usual scale, so BIC differences are not
+            calibrated. The bootstrap reuses the final choice and does not
+            compare models again, so its errors leave out the uncertainty in
+            the choice. Cost on 35-list mosaics: 4-7% more runtime with
+            model_selection_at='iteration', 0-4% with 'final'; no change in
+            memory or in the bootstrap's runtime.
+        model_selection_at : {'iteration', 'final'}, optional
+            With model_selection='bic', where models are compared: the
+            per-list updates inside an iteration always use the count rule.
+            'iteration' (default): after the last list of each iteration and
+            in the final pass; between those points, the per-list updates
+            treat 'motion_model_selected' as a ceiling, so the choice reaches
+            the matching. 'final': only in the final pass. The comparison is
+            not capped by an earlier choice. By default 'iteration'.
+
         absolute_sigma : bool, optional
             If True, the velocity fit will use absolute errors in the data. If False, relative errors will be used, by default False.
 
@@ -3219,6 +4543,22 @@ class MosaicToRef(MosaicSelfRef):
             Starlists without their own 'n_detect' still contribute 1 per
             detection, same as when this is False. By default True.
 
+        keep_columns : None, 'all' or list of str, optional
+            Which starlist columns the iterations carry. By default (None),
+            only the columns the alignment uses: name, x, y, m, xe, ye, me,
+            t, w, use_in_trans, n_detect, the motion-model columns and the
+            columns FlyStar writes itself. The reference list's other
+            columns are added to ref_table at the end of fit(), per list,
+            filled through 'idx_in_list': the values and the placeholders
+            for undetected stars are the same as when they are carried, but
+            the columns come after the others, and an iter_callback sees
+            them only in its last call (after the final pass). Leaving them
+            out saves memory and time when the lists have many columns. A
+            list of names adds those columns to the working set, for example
+            columns an iter_callback reads. 'all' carries every column
+            through the iterations, as before; with 20 extra columns on 35
+            lists that costs 15% more runtime and memory at 10^4 stars per
+            list, and about 30% at 10^5.
         iter_callback : None or function, optional
             A function to call (that accepts a StarTable object and an iteration number)
             at the end of every iteration, and once more after the final
@@ -3334,6 +4674,9 @@ class MosaicToRef(MosaicSelfRef):
             name_match=name_match,
             name_match_dr_tol=name_match_dr_tol,
             name_match_exclude=name_match_exclude,
+            ambiguous=ambiguous,
+            final_unmatched=final_unmatched,
+            final_ambiguous=final_ambiguous,
             # Transformation parameters
             trans_class=trans_class,
             trans_args=trans_args,
@@ -3352,9 +4695,15 @@ class MosaicToRef(MosaicSelfRef):
             # motion_model_for_new_star=motion_model_for_new_star,
             fixed_params_dict=fixed_params_dict,
             vel_weights=vel_weights,
+            min_epochs=min_epochs,
+            min_baseline=min_baseline,
+            model_selection=model_selection,
+            model_selection_at=model_selection_at,
             absolute_sigma=absolute_sigma,
             # Advanced options
             inherit_n_detect=inherit_n_detect,
+            keep_ref_orig=keep_ref_orig,
+            keep_columns=keep_columns,
             iter_callback=iter_callback,
             save_path=save_path,
             save_plot=save_plot,
@@ -3468,7 +4817,8 @@ class MosaicToRef(MosaicSelfRef):
 
         self.ref_mag_lim = [resolve(lim) for lim in schedule]
 
-    def fit(self, processes=1, chunksize=None, match_workers=1, mp_star_threshold=100_000):
+    @_carry_alignment_columns
+    def fit(self, processes=1, match_workers=1):
         """
         Using the current parameter settings, match and transform all the lists
         to a reference position. Note in the first pass, the reference position
@@ -3492,8 +4842,6 @@ class MosaicToRef(MosaicSelfRef):
         ----------
         processes : int, optional
             Number of processes to use for parallel processing, maximum os.cpu_count(), by default 1 (no multiprocessing)
-        chunksize : int, optional
-            Chunk size for multiprocessing, by default None (auto)
         match_workers : int, optional
             Number of worker threads scipy uses for the KDTree neighbor search inside
             match.match(). Default is 1 (single-threaded), which is the safe choice on
@@ -3501,12 +4849,21 @@ class MosaicToRef(MosaicSelfRef):
             users' jobs. Set to -1 to use all available CPU cores (measurably faster on
             large starlists, with no change in matching results). See MosaicSelfRef.fit
             for details.
-        mp_star_threshold : int, optional
-            Minimum number of stars actually requiring the per-star motion-model
-            fitting path before a multiprocessing Pool is used for fitting, even
-            if processes > 1. See StarTable.fit_motion_models for details.
-            By default 100_000.
+
+        Notes
+        -----
+        The fit calls ``gc.freeze()`` when it starts and ``gc.unfreeze()``
+        before it returns. Objects that already exist (imported modules, the
+        input starlists) are then skipped by the ``gc.collect()`` run after
+        each starlist, which otherwise walks every tracked object in the
+        process. A fit that raises leaves those objects frozen; call
+        ``gc.unfreeze()`` to release them.
         """
+        # Move every object that exists now (imported modules, input lists)
+        # out of the collector's reach, so the gc.collect() after each list
+        # only walks objects made during the fit. Undone before returning.
+        gc.freeze()
+
         # Create a log file of the parameters used in the fit.
         # Setup save_path:
         if self.save_path:
@@ -3540,6 +4897,15 @@ class MosaicToRef(MosaicSelfRef):
             'fixed_params_dict': self.fixed_params_dict,
             'vel_weights': self.vel_weighting,
             'absolute_sigma': self.absolute_sigma,
+            'min_epochs': self.min_epochs,
+            'min_baseline': self.min_baseline,
+            'model_selection': self.model_selection,
+            'model_selection_at': self.model_selection_at,
+            'keep_ref_orig': self.keep_ref_orig,
+            'keep_columns': self.keep_columns,
+            'ambiguous': self.ambiguous,
+            'final_unmatched': self.final_unmatched,
+            'final_ambiguous': self.final_ambiguous,
             'iter_callback': self.iter_callback,
             'save_path': self.save_path,
             'prefix_name': self.prefix_name,
@@ -3562,6 +4928,17 @@ class MosaicToRef(MosaicSelfRef):
         if 't0' in self.ref_list.colnames: self.t0_provided = True
         else: self.t0_provided = False
         self.ref_table = self.setup_ref_table_from_starlist(self.ref_list)
+
+        # Build name_key before the loop, the same way MosaicSelfRef.fit does:
+        # the matching calls in match_and_transform read it for every list.
+        self.setup_name_keys()
+
+        # Snapshot the catalog rows for keep_ref_orig, and start the record
+        # of removed rows.
+        self.save_ref_catalog()
+
+        # Per-list detection weights, if any list has them.
+        self.setup_weight_column()
 
         ##########
         # Repeat transform + match of all the starlists several times.
@@ -3590,20 +4967,12 @@ class MosaicToRef(MosaicSelfRef):
                 self.trans_args[nn],
                 nn,
                 processes=processes,
-                chunksize=chunksize,
-                match_workers=match_workers,
-                mp_star_threshold=mp_star_threshold
+                match_workers=match_workers
             )
 
-            # Clean up the reference table
-            # Find where stars are detected.
-            self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
-
-            ### Drop all stars that have 0 detections.
-            idx = np.where((self.ref_table['n_detect'] == 0))[0] # & (self.ref_table['ref_orig'] == False))[0]
-            if self.verbose > 0:
-                print('    *** Getting rid of {0:d} out of {1:d} junk sources'.format(len(idx), len(self.ref_table)))
-            self.ref_table.remove_rows(idx)
+            # Clean up the reference table: count detections and drop the
+            # rows with none (see keep_ref_orig).
+            self.cleanup_zero_detections(nn)
 
             if self.iter_callback is not None:
                 self.iter_callback(self.ref_table, nn)
@@ -3621,11 +4990,20 @@ class MosaicToRef(MosaicSelfRef):
             print("**********")
 
         self.match_lists(self.dr_tol[-1], self.dm_tol[-1], workers=match_workers)
+
+        # Final aggregates. Catalog motion models reach the output only with
+        # update_ref_orig=False (keep_orig holds every catalog row) or for
+        # frozen stars (held inside update_ref_table_aggregates). Otherwise
+        # catalog rows are refit, and a held model (e.g. an Orbit with
+        # catalog elements) on a row with too few epochs is demoted.
         if self.update_ref_orig:
-            keep_orig=None
+            keep_orig = None
+            demote_held = np.asarray(self.ref_table['ref_orig'], dtype=bool)
         else:
             keep_orig = self.ref_table['ref_orig']
-        self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes, chunksize=chunksize, mp_star_threshold=mp_star_threshold)
+            demote_held = None
+        self.update_ref_table_aggregates(keep_orig=keep_orig, processes=processes,
+                                         demote_held=demote_held, selection_point=True)
 
         ##########
         # Clean up output table.
@@ -3634,13 +5012,14 @@ class MosaicToRef(MosaicSelfRef):
         if self.verbose > 0:
             print('    Preparing the reference table...')
 
-        self.ref_table.detections(weight_col='n_detect_list' if self.inherit_n_detect else None)
+        # Count detections and drop the rows with none (see keep_ref_orig).
+        self.cleanup_zero_detections('final')
 
-        ### Drop all stars that have 0 detections.
-        idx = np.where((self.ref_table['n_detect'] == 0))[0] # & (self.ref_table['ref_orig'] == False))[0]
-        if self.verbose:
-            print('    *** Getting rid of {0:d} out of {1:d} junk sources'.format(len(idx), len(self.ref_table)))
-        self.ref_table.remove_rows(idx)
+        # Flag the rows whose motion model is the input catalog's.
+        self.set_motion_model_from_ref()
+
+        # Add back the columns the iterations did not carry.
+        self.restore_columns(add_to_ref_table=True)
 
         if self.iter_callback is not None:
             # nn + 1, not nn: the loop above already called back with nn at the
@@ -3780,6 +5159,10 @@ class MosaicToRef(MosaicSelfRef):
             print('===================================')
             print('========== Done with fit ==========')
             print('===================================')
+
+        # Hand the objects frozen at the start back to the collector.
+        gc.unfreeze()
+
         return
 
 def schedule_len(value):
@@ -3914,14 +5297,14 @@ def get_predicted_positions(t, startable, motion_models=None, fixed_params_dict=
                              return_errors=return_errors)
 
 
-def determine_motion_models(startable, motion_models=None, fixed_params_dict=None, processes=1, chunksize=None, verbose=True):
+def determine_motion_models(startable, motion_models=None, fixed_params_dict=None, processes=1, verbose=True):
     """Determine, per star, which motion model to use.
 
     Thin wrapper kept for backward compatibility -- the implementation lives in
     motion_model.determine_motion_models, so that startables (which align
     imports) can use it too. See there for the precedence rules.
 
-    The `processes`/`chunksize` arguments are unused; the implementation is
+    The `processes` and `verbose` arguments are unused; the implementation is
     vectorized. They are accepted so existing calls keep working.
 
     Parameters
@@ -3936,8 +5319,6 @@ def determine_motion_models(startable, motion_models=None, fixed_params_dict=Non
         the table, by default None.
     processes : int, optional
         Unused; accepted for backward compatibility, by default 1.
-    chunksize : int, optional
-        Unused; accepted for backward compatibility, by default None.
     verbose : bool, optional
         Unused; accepted for backward compatibility, by default True.
 
@@ -4288,10 +5669,8 @@ def add_rows_for_new_stars(ref_table, star_list, idx_list, motion_model_name='Fi
             else:
                 new_col_empty = np.nan
 
-            if np.ndim(old_col.data) == 1:
-                new_col_shape = N_newstars
-            else:
-                new_col_shape = (N_newstars, old_col.shape[1])
+            # Keep every other dimension: orb_cov is (n_stars, 6, 6)
+            new_col_shape = (N_newstars,) + old_col.shape[1:]
 
             new_rows = np.full(new_col_shape, new_col_empty, dtype=dtype)
             new_col_arrays[col_name] = np.concatenate([old_col.data, new_rows], axis=0)
@@ -5596,6 +6975,166 @@ def names_in_list(ref_table, star_lists, list_index=None):
     return np.column_stack([_one(jj) for jj in range(idx.shape[1])])
 
 
+def detection_weights(star_list):
+    """
+    Each detection's transformation weight, from the 'w' and 'use_in_trans'
+    columns of a starlist.
+
+    Parameters
+    ----------
+    star_list : StarList
+        The list. Reads 'w' (finite, >= 0) and 'use_in_trans' (bool) if
+        present.
+
+    Returns
+    -------
+    w : numpy array of float, shape = [len(star_list)]
+        'w', or 1 where the list has none, and 0 where 'use_in_trans' is
+        False.
+
+    Raises
+    ------
+    ValueError
+        If 'w' has a negative or non-finite value.
+    """
+    n_stars = len(star_list)
+
+    # The weight column, or 1 everywhere.
+    if 'w' in star_list.colnames:
+        w = np.array(np.ma.filled(np.ma.asarray(star_list['w'], dtype=float), np.nan), dtype=float)
+        if w.ndim != 1:
+            raise ValueError(f"starlist column 'w' must be 1D, got shape {w.shape}")
+        if not np.all(np.isfinite(w) & (w >= 0)):
+            raise ValueError("starlist column 'w' must be finite and >= 0")
+    else:
+        w = np.ones(n_stars, dtype=float)
+
+    # use_in_trans is an alias for w in {0, 1}.
+    if 'use_in_trans' in star_list.colnames:
+        use = np.asarray(star_list['use_in_trans'], dtype=bool)
+        w = np.where(use, w, 0.0)
+
+    return w
+
+
+def _points_in_hulls(x, y, hulls, tol=1e-9):
+    """
+    Whether each point lies inside at least one convex hull.
+
+    Parameters
+    ----------
+    x, y : array_like, shape = [N]
+        The points. Non-finite points are never inside.
+    hulls : list of numpy arrays, each shape = [N_facets, 3]
+        Facet equations, as scipy.spatial.ConvexHull.equations gives them.
+    tol : float, optional
+        How far outside a facet a point may sit and still count as inside,
+        in the units of x and y, by default 1e-9.
+
+    Returns
+    -------
+    inside : numpy array, dtype=bool, shape = [N]
+        True where the point is inside (or on the edge of) any hull.
+    """
+    # Shape of pts: [N, 2]
+    pts = np.column_stack([np.asarray(x, dtype=float), np.asarray(y, dtype=float)])
+    inside = np.zeros(len(pts), dtype=bool)
+
+    for eq in hulls:
+        # Signed distance of each point from each facet: [N, N_facets].
+        # NaN comparisons are False, so NaN points stay outside.
+        dist = pts @ eq[:, :2].T + eq[:, 2]
+        inside |= np.all(dist <= tol, axis=1)
+
+    return inside
+
+
+def _rows_with_prefix(names, prefix):
+    """
+    Find the names that start with a given prefix, quickly.
+
+    Parameters
+    ----------
+    names : numpy array, dtype=str (unicode), shape = [N]
+        The names to search.
+    prefix : str
+        The prefix to look for.
+
+    Returns
+    -------
+    rows : numpy array, dtype=int
+        Indices of the names that start with ``prefix``.
+
+    Notes
+    -----
+    Compares the first ``len(prefix)`` characters as integer code points, on
+    a view of the fixed-width unicode array. That is much faster than
+    np.char.startswith on the millions of rows of a large reference table.
+    """
+    names = np.ascontiguousarray(names, dtype=str)
+    n_pre = len(prefix)
+
+    # Width of the fixed-width strings, in characters.
+    width = names.dtype.itemsize // np.dtype('U1').itemsize
+    if len(names) == 0 or width < n_pre:
+        return np.zeros(0, dtype=np.intp)
+
+    # Shape of codes: [N, n_pre]. One UCS-4 code point per character.
+    codes = names.view(np.uint32).reshape(len(names), width)[:, :n_pre]
+    want = np.array([ord(cc) for cc in prefix], dtype=np.uint32)
+
+    rows = np.flatnonzero((codes == want).all(axis=1))
+
+    return rows
+
+
+def _unique_new_names(old_names, idx_ref_new, new_names, prefix):
+    """
+    Add a "_<n>" suffix to new reference-table names that would collide.
+
+    Parameters
+    ----------
+    old_names : numpy array, dtype=str, shape = [N_rows]
+        The table's current 'name' column. Rows ``idx_ref_new`` are the new
+        rows themselves and are not counted as existing names.
+    idx_ref_new : array of int
+        Rows of the table being named now.
+    new_names : list of str, length = len(idx_ref_new)
+        Proposed names, each starting with ``prefix``.
+    prefix : str
+        The list-index prefix every new name starts with.
+
+    Returns
+    -------
+    unique_names : list of str
+        ``new_names`` with the smallest ``"_<n>"`` suffix (n >= 1) added to
+        any name already taken, by another row or earlier in the batch.
+
+    Notes
+    -----
+    A name can only collide with an existing name that has the same
+    prefix, so only those rows are put into the set of taken names.
+    """
+    # Existing names with this prefix, excluding the rows being named.
+    rows = _rows_with_prefix(old_names, prefix)
+    rows = np.setdiff1d(rows, np.asarray(idx_ref_new, dtype=np.intp))
+    taken = set(old_names[rows].tolist())
+
+    unique_names = []
+    for name in new_names:
+        # Keep the name if it is free; otherwise find the first free suffix.
+        candidate = name
+        nn = 1
+        while candidate in taken:
+            candidate = f"{name}_{nn}"
+            nn += 1
+
+        taken.add(candidate)
+        unique_names.append(candidate)
+
+    return unique_names
+
+
 def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
     """
     Name the stars that a starlist has just added to the reference table.
@@ -5605,6 +7144,16 @@ def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
     identity is stored in the table as an index rather than a copy of the
     name (see :func:`names_in_list`), so the names are read out of
     ``star_list`` here.
+
+    Names are unique. If a new name is already in the table, or occurs
+    twice in this batch, it gets the smallest suffix ``"_<n>"`` (n = 1, 2,
+    ...) that makes it unique, e.g. ``"  3_S0-2"`` -> ``"  3_S0-2_1"``.
+    That happens when a detection that created a row in one iteration fails
+    to match that row in the next. Names that don't collide are unchanged.
+    Take a star's identity from 'idx_in_list', not by parsing 'name':
+    ``"  3_S0-2_1"`` reads the same as an added star whose starlist name was
+    ``"S0-2_1"``. Nor from 'name_key', which is blank on a row whose name
+    another row already held when it was added (see set_name_keys).
 
     The 'name' column's dtype is widened when, and only when, the incoming
     names are longer than it can hold, so that nothing is silently truncated.
@@ -5633,10 +7182,16 @@ def update_old_and_new_names(ref_table, star_list, list_index, idx_ref_new):
                              dtype=np.intp)
     src_names = np.asarray(star_list['name'])
 
-    new_names = [f"{list_index:3d}_{name}" for name in src_names[idx_lis_new]]
-    new_name_len_max = np.max([len(new_name) for new_name in new_names])
+    prefix = f"{list_index:3d}_"
+    new_names = [f"{prefix}{name}" for name in src_names[idx_lis_new]]
 
     old_names = ref_table['name']
+
+    # Make the new names unique against the rest of the table and each other.
+    new_names = _unique_new_names(np.asarray(old_names), idx_ref_new,
+                                  new_names, prefix)
+
+    new_name_len_max = np.max([len(new_name) for new_name in new_names])
     # old_names is a fixed-width numpy unicode array, so its dtype already
     # encodes the longest string it can hold without truncation -- no need to
     # loop over every element (up to millions of rows) to find the max length.
@@ -5688,6 +7243,11 @@ def set_name_keys(name_key, idx_ref_new, new_names):
     """
     Fill 'name_key' for new rows, widening the string dtype if needed.
 
+    A new row gets its plain starlist name as its key, unless another row
+    already carries that key or the name occurs more than once among the new
+    rows. Then its key is blank, so each name is the key of at most one row
+    and name matching never has to choose between rows.
+
     Parameters
     ----------
     name_key : array-like of str
@@ -5701,13 +7261,35 @@ def set_name_keys(name_key, idx_ref_new, new_names):
     -------
     numpy.ndarray of str
         The updated column.
+
+    Notes
+    -----
+    A blank key is anonymous (match.is_named), so the row is matched by
+    position only. This happens when a named detection fails to pair with
+    its own row (e.g. it lies beyond name_match_dr_tol) and is added as a
+    new row: later detections of that name then pair with the original row,
+    not with whichever row is nearer.
     """
     keys = np.asarray(name_key).astype(str)
     new_names = np.char.strip(np.asarray(new_names).astype(str))
+    idx_ref_new = np.asarray(idx_ref_new, dtype=int)
+
+    # Widen the dtype so long names aren't truncated.
     u1 = np.dtype('U1').itemsize
     width = max(keys.dtype.itemsize, new_names.dtype.itemsize) // u1
     keys = keys.astype(f'U{max(width, 1)}')
-    keys[idx_ref_new] = new_names
+
+    # Keys already held by the other rows.
+    others = np.ones(len(keys), dtype=bool)
+    others[idx_ref_new] = False
+    taken = np.char.strip(keys[others])
+    taken = taken[np.char.str_len(taken) > 0]
+
+    # Blank names that are taken, or repeated among the new rows.
+    uniq, counts = np.unique(new_names, return_counts=True)
+    repeated = uniq[counts > 1]
+    collide = np.isin(new_names, taken) | np.isin(new_names, repeated)
+    keys[idx_ref_new] = np.where(collide, '', new_names)
 
     return keys
 

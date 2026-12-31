@@ -206,19 +206,31 @@ class MotionModel(ABC):
         return None
 
     @classmethod
-    def required_epochs(cls):
+    def required_epochs(cls, min_epochs=None):
         """
         Fewest distinct epochs a star needs before this model is chosen.
+
+        Parameters
+        ----------
+        min_epochs : dict or None, optional
+            Per-run minimum epochs, from model name to count. An entry for
+            this model overrides the class attribute ``min_epochs``; models
+            the dict leaves out use the attribute. By default None.
 
         Returns
         -------
         int
-            ``min_epochs`` if it is set, otherwise ``n_params``. Never less
-            than ``n_params``.
+            The per-run value if there is one, else ``min_epochs`` if it is
+            set, otherwise ``n_params``. Never less than ``n_params``.
         """
-        if cls.min_epochs is None:
+        # A per-run value wins over the class attribute.
+        value = cls.min_epochs
+        if (min_epochs is not None) and (cls.name in min_epochs):
+            value = min_epochs[cls.name]
+
+        if value is None:
             return cls.n_params
-        return max(int(cls.min_epochs), cls.n_params)
+        return max(int(value), cls.n_params)
 
     @classmethod
     def keep_model_mask(cls, tab, rows):
@@ -1378,7 +1390,11 @@ class Parallax(MotionModel):
     """
     Motion model for linear proper motion + parallax
 
-    Requires RA and Dec J2000 (degrees) for parallax calculation.
+    Requires RA and Dec (ICRS, degrees) for parallax calculation; one
+    direction (normally the field center) is used for every star.
+    The parallax reference point is the Solar System barycenter (see
+    parallax.parallax_in_direction), so x0, y0 are barycentric positions
+    at t0, as in Gaia.
     Optional PA is counterclockwise offset of the image y-axis from North.
     Optional obs parameter describes observer location, default is 'earth'.
     """
